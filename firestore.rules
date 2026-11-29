@@ -86,6 +86,14 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidCluster(clusterCode) {
+      return isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER';
+    }
+
+    function isValidClusterDoc(clusterCode, docId) {
+      return isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(docId);
+    }
+
     function isNonEmptyString(val, maxLen) {
       return val is string && val.size() >= 1 && val.size() <= maxLen;
     }
@@ -96,6 +104,38 @@ service cloud.firestore {
 
     function isNullableOptionalString(val, maxLen) {
       return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function optStr(d, key, maxLen) {
+      return !(key in d) || d[key] == null || (d[key] is string && d[key].size() <= maxLen);
+    }
+
+    function optNonNullStr(d, key, maxLen) {
+      return !(key in d) || (d[key] is string && d[key].size() <= maxLen);
+    }
+
+    function optNonEmptyStr(d, key, maxLen) {
+      return !(key in d) || (d[key] is string && d[key].size() >= 1 && d[key].size() <= maxLen);
+    }
+
+    function optNumGe0(d, key) {
+      return !(key in d) || (d[key] is number && d[key] >= 0);
+    }
+
+    function optNumGt0(d, key) {
+      return !(key in d) || (d[key] is number && d[key] > 0);
+    }
+
+    function optPct(d, key) {
+      return !(key in d) || (d[key] is number && d[key] >= 0 && d[key] <= 100);
+    }
+
+    function optNullableNonNegNum(d, key) {
+      return !(key in d) || d[key] == null || (d[key] is number && d[key] >= 0);
+    }
+
+    function optCurrency(d, key) {
+      return !(key in d) || d[key] in ['SDG', 'EGP', 'USD'];
     }
 
     function isReasonablePayload() {
@@ -124,19 +164,30 @@ service cloud.firestore {
       return /databases/$(database)/documents/erp_clusters/$(clusterCode)/system_metadata/cluster_owner;
     }
 
-    function hasTokenRoleClaim(clusterCode) {
-      return isNonAnonymousAuth() &&
-        ('roleKey' in request.auth.token) &&
+    function hasTokenRoleClaimTrusted(clusterCode) {
+      return ('roleKey' in request.auth.token) &&
         request.auth.token.roleKey in ['ADMIN', 'MANAGER', 'ACCOUNTANT', 'DEPUTY_ACCOUNTANT', 'EMPLOYEE'] &&
         (!('clusterCode' in request.auth.token) || request.auth.token.clusterCode == clusterCode);
     }
 
+    function hasTokenRoleClaim(clusterCode) {
+      return isNonAnonymousAuth() && hasTokenRoleClaimTrusted(clusterCode);
+    }
+
     function resolveMember(clusterCode) {
-      return (isNonAnonymousAuth() && exists(memberPath(clusterCode, request.auth.uid)))
+      return exists(memberPath(clusterCode, request.auth.uid))
         ? get(memberPath(clusterCode, request.auth.uid)).data
-        : (hasTokenRoleClaim(clusterCode)
+        : (hasTokenRoleClaimTrusted(clusterCode)
             ? {'roleKey': request.auth.token.roleKey, 'branch': 'ALL', 'active': true, 'userCode': '', 'permissions': ''}
             : {'roleKey': 'NONE', 'branch': '', 'active': false, 'userCode': '', 'permissions': ''});
+    }
+
+    function isValidRoleKey(rk) {
+      return rk in ['ADMIN', 'MANAGER', 'ACCOUNTANT', 'DEPUTY_ACCOUNTANT', 'EMPLOYEE'];
+    }
+
+    function isActiveMember(m) {
+      return ('active' in m) && m.active == true && ('roleKey' in m) && isValidRoleKey(m.roleKey);
     }
 
     function isMemberAdmin(m) {
@@ -156,19 +207,15 @@ service cloud.firestore {
     }
 
     function isClusterAdmin(clusterCode) {
-      let m = resolveMember(clusterCode);
-      return isNonAnonymousAuth() && isMemberAdmin(m);
+      return isNonAnonymousAuth() && isMemberAdmin(resolveMember(clusterCode));
     }
 
     function isClusterManager(clusterCode) {
-      let m = resolveMember(clusterCode);
-      return isNonAnonymousAuth() && isMemberManager(m);
+      return isNonAnonymousAuth() && isMemberManager(resolveMember(clusterCode));
     }
 
     function isActiveClusterMember(clusterCode) {
-      let m = resolveMember(clusterCode);
-      return isNonAnonymousAuth() && ('active' in m) && m.active == true && ('roleKey' in m) &&
-        m.roleKey in ['ADMIN', 'MANAGER', 'ACCOUNTANT', 'DEPUTY_ACCOUNTANT', 'EMPLOYEE'];
+      return isNonAnonymousAuth() && isActiveMember(resolveMember(clusterCode));
     }
 
     function isGlobalBranchValue(branchVal) {
@@ -185,10 +232,41 @@ service cloud.firestore {
         branchVal == m.branch;
     }
 
-    function isPrivilegedArabicOrEnRole(roleStr) {
-      return roleStr is string && (
-        roleStr.matches('[\\s\\S]*(مدير النظام|المدير العام|Super\\s*Admin|SUPER_ADMIN|ADMIN|Admin|Manager|MANAGER|المدير|مشرف)[\\s\\S]*')
+    function canReadBranchDoc(clusterCode) {
+      let m = resolveMember(clusterCode);
+      return isActiveMember(m) && (
+        m.roleKey == 'ADMIN' ||
+        !('branch' in resource.data) ||
+        canMemberAccessBranch(m, resource.data.branch)
       );
+    }
+
+    function canCreateBranchDoc(clusterCode) {
+      let m = resolveMember(clusterCode);
+      return isActiveMember(m) && (
+        !('branch' in request.resource.data) ||
+        canMemberAccessBranch(m, request.resource.data.branch)
+      );
+    }
+
+    function canUpdateBranchDoc(clusterCode) {
+      let m = resolveMember(clusterCode);
+      return isActiveMember(m) &&
+        (!('branch' in request.resource.data) || canMemberAccessBranch(m, request.resource.data.branch)) &&
+        (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch));
+    }
+
+    function canDeleteAdminOrMgrBranchDoc(clusterCode) {
+      let m = resolveMember(clusterCode);
+      return isActiveMember(m) && (
+        m.roleKey == 'ADMIN' ||
+        (m.roleKey == 'MANAGER' && (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch)))
+      );
+    }
+
+    function isPrivilegedArabicOrEnRole(roleStr) {
+      return roleStr is string &&
+        roleStr.matches('[\\s\\S]*(مدير النظام|المدير العام|Super\\s*Admin|SUPER_ADMIN|ADMIN|Admin|Manager|MANAGER|المدير|مشرف)[\\s\\S]*');
     }
 
     function hasForbiddenAdminPermissions(d) {
@@ -196,15 +274,16 @@ service cloud.firestore {
         d.permissions.matches('[\\s\\S]*(USER_MANAGEMENT|ADMIN_SETTINGS|SCOPED_ADMIN|إدارة المستخدمين|الإعدادات الإدارية)[\\s\\S]*');
     }
 
-    function isValidRoleKey(rk) {
-      return rk in ['ADMIN', 'MANAGER', 'ACCOUNTANT', 'DEPUTY_ACCOUNTANT', 'EMPLOYEE'];
-    }
-
     function hasTreasuryPermissionGrant(m) {
       return ('permissions' in m) &&
         (m.permissions is string) &&
         m.permissions.matches('.*(الخزن|العمليات المالية|التحويلات|TREASURY|FINANCIAL_OPS|TRANSFERS).*') &&
         !m.permissions.matches('.*DENY:(الخزن|العمليات المالية).*');
+    }
+
+    function isTreasuryAuthorized(m) {
+      return m.roleKey in ['ADMIN', 'MANAGER', 'ACCOUNTANT', 'DEPUTY_ACCOUNTANT'] ||
+        hasTreasuryPermissionGrant(m);
     }
 
     function memberHasPermString(m) {
@@ -273,28 +352,32 @@ service cloud.firestore {
         (('approvedForProduction' in d) && d.approvedForProduction == true);
     }
 
-    function isAllowedErpCollection(col) {
+    function isGenericErpCollection(col) {
       return col in [
-        'user_accounts', 'pending_requests',
-        'invoices', 'invoice_items', 'invoice_payments',
-        'movements', 'transfers', 'daily_closings',
+        'invoice_items', 'daily_closings',
         'customers', 'products', 'stock_moves',
         'warehouses', 'cashboxes', 'inventory_weights',
         'factory_items', 'factory_machines', 'factory_moves',
         'halfa_invoices', 'poster_prices', 'audit_logs',
-        'server_status', 'deleted_users',
-        'lab_formulations', 'formulations', 'lab_formula_summaries',
-        'lab_formula_versions', 'lab_experiments', 'raw_material_price_history', 'lab_excel_imports',
+        'server_status',
         'paint_batches', 'chemical_safety',
         'purchase_orders', 'purchase_receipts', 'goods_receipts', 'production_orders', 'qc_inspections', 'fg_receipts', 'sales_deliveries',
         'inventory_movements', 'warehouse_stock_balances', 'warehouse_transfers', 'warehouse_transfer_items', 'packaging_rules', 'stock_batches',
         'accounting_accounts', 'journal_entries', 'journal_lines',
-        'deleted_records', 'system_metadata', 'system_config', 'app_updates',
-        'permission_audit_logs', 'config',
-        'idempotency_requests',
-        'employee_tasks', 'shift_production_logs', 'press_machines', 'tool_custodies',
-        'daily_checklists', 'seqaofa_entries', 'in_transit_shipments',
-        'financial_budgets', 'employee_rewards'
+        'system_metadata', 'system_config', 'app_updates',
+        'permission_audit_logs', 'config'
+      ];
+    }
+
+    function isAllowedErpCollection(col) {
+      return isGenericErpCollection(col) || col in [
+        'user_accounts', 'pending_requests', 'idempotency_requests',
+        'invoices', 'invoice_payments', 'movements', 'transfers',
+        'seqaofa_entries', 'financial_budgets', 'employee_rewards',
+        'shift_production_logs', 'press_machines', 'tool_custodies', 'in_transit_shipments',
+        'daily_checklists', 'employee_tasks', 'deleted_users', 'deleted_records',
+        'lab_formulations', 'formulations', 'lab_formula_summaries',
+        'lab_formula_versions', 'lab_experiments', 'raw_material_price_history', 'lab_excel_imports'
       ];
     }
 
@@ -389,6 +472,11 @@ service cloud.firestore {
     }
 
     // 5. Root Configuration, Updates & Tombstones (Hardened Auth & Role Scopes)
+    function isMainClusterAdminOrMgr() {
+      let m = resolveMember('PMP-ERP-MAIN-CLUSTER');
+      return isActiveMember(m) && m.roleKey in ['ADMIN', 'MANAGER'];
+    }
+
     match /system_config/{docId} {
       allow read: if isValidId(docId);
       allow create, update: if isNonAnonymousAuth() && isValidId(docId) && isReasonablePayload() && isNotVersionDowngrade() && isClusterAdmin('PMP-ERP-MAIN-CLUSTER');
@@ -403,38 +491,41 @@ service cloud.firestore {
 
     match /deleted_records/{docId} {
       allow read: if isNonAnonymousAuth() && isValidId(docId) && isActiveClusterMember('PMP-ERP-MAIN-CLUSTER');
-      allow create, update: if isNonAnonymousAuth() && isValidId(docId) && isReasonablePayload() && (isClusterAdmin('PMP-ERP-MAIN-CLUSTER') || isClusterManager('PMP-ERP-MAIN-CLUSTER'));
+      allow create, update: if isNonAnonymousAuth() && isValidId(docId) && isReasonablePayload() && isMainClusterAdminOrMgr();
       allow delete: if isNonAnonymousAuth() && isValidId(docId) && isClusterAdmin('PMP-ERP-MAIN-CLUSTER');
     }
 
     match /deleted_accounts/{accountCode} {
       allow read: if isNonAnonymousAuth() && isValidId(accountCode) && isActiveClusterMember('PMP-ERP-MAIN-CLUSTER');
-      allow create, update: if isNonAnonymousAuth() && isValidId(accountCode) && isReasonablePayload() && (isClusterAdmin('PMP-ERP-MAIN-CLUSTER') || isClusterManager('PMP-ERP-MAIN-CLUSTER'));
+      allow create, update: if isNonAnonymousAuth() && isValidId(accountCode) && isReasonablePayload() && isMainClusterAdminOrMgr();
       allow delete: if isNonAnonymousAuth() && isValidId(accountCode) && isClusterAdmin('PMP-ERP-MAIN-CLUSTER');
     }
 
     match /permission_audit_logs/{logId} {
-      allow read: if isNonAnonymousAuth() && isValidId(logId) && (isClusterAdmin('PMP-ERP-MAIN-CLUSTER') || isClusterManager('PMP-ERP-MAIN-CLUSTER'));
-      allow create: if isNonAnonymousAuth() && isValidId(logId) && isReasonablePayload() && (isClusterAdmin('PMP-ERP-MAIN-CLUSTER') || isClusterManager('PMP-ERP-MAIN-CLUSTER'));
+      allow read: if isNonAnonymousAuth() && isValidId(logId) && isMainClusterAdminOrMgr();
+      allow create: if isNonAnonymousAuth() && isValidId(logId) && isReasonablePayload() && isMainClusterAdminOrMgr();
       allow update, delete: if false;
     }
 
     // 6. Chemical Formulations and Paint Batch Data (RBAC-Protected Lab IP & Batch Data)
+    function canWriteMainLabFormula() {
+      let m = resolveMember('PMP-ERP-MAIN-CLUSTER');
+      return hasLabEdit(m) && (!isApprovingFormulaWrite(request.resource.data) || hasLabApprove(m));
+    }
+
     match /lab_formulations/{formulaId} {
       allow read: if isNonAnonymousAuth() && isValidId(formulaId) && hasLabSecretRead(resolveMember('PMP-ERP-MAIN-CLUSTER'));
-      allow create, update: if isNonAnonymousAuth() && isValidId(formulaId) && isReasonablePayload() &&
-        hasLabEdit(resolveMember('PMP-ERP-MAIN-CLUSTER')) &&
-        (!isApprovingFormulaWrite(request.resource.data) || hasLabApprove(resolveMember('PMP-ERP-MAIN-CLUSTER')));
-      allow delete: if isNonAnonymousAuth() && isValidId(formulaId) && (isClusterAdmin('PMP-ERP-MAIN-CLUSTER') || isClusterManager('PMP-ERP-MAIN-CLUSTER'));
+      allow create, update: if isNonAnonymousAuth() && isValidId(formulaId) && isReasonablePayload() && canWriteMainLabFormula();
+      allow delete: if isNonAnonymousAuth() && isValidId(formulaId) && isMainClusterAdminOrMgr();
     }
 
     match /paint_batches/{batchId} {
       allow read: if isNonAnonymousAuth() && isValidId(batchId) && isActiveClusterMember('PMP-ERP-MAIN-CLUSTER');
       allow create, update: if isNonAnonymousAuth() && isValidId(batchId) && isReasonablePayload() && isActiveClusterMember('PMP-ERP-MAIN-CLUSTER');
-      allow delete: if isNonAnonymousAuth() && isValidId(batchId) && (isClusterAdmin('PMP-ERP-MAIN-CLUSTER') || isClusterManager('PMP-ERP-MAIN-CLUSTER'));
+      allow delete: if isNonAnonymousAuth() && isValidId(batchId) && isMainClusterAdminOrMgr();
     }
 
-    // 7. Collection Semantics & Payload Validation Helpers
+    // 7. Collection Semantics & Domain-Specific Payload Validators
     function isImmutableAuditCollection(col) {
       return col in ['audit_logs', 'permission_audit_logs'];
     }
@@ -464,10 +555,10 @@ service cloud.firestore {
           'status', 'reversedByRef', 'reversedByEntryNo', 'reversedMovementId',
           'reversalReason', 'reversedAt', 'updatedAt', 'serverUpdatedAt', 'serverUpdatedBy', 'recordVersion'
         ]) &&
-        (!('reversalReason' in d) || isNullableOptionalString(d.reversalReason, 500)) &&
-        (!('reversedByRef' in d) || isNullableOptionalString(d.reversedByRef, 160)) &&
-        (!('reversedByEntryNo' in d) || isNullableOptionalString(d.reversedByEntryNo, 128)) &&
-        (!('serverUpdatedBy' in d) || isNullableOptionalString(d.serverUpdatedBy, 128));
+        optStr(d, 'reversalReason', 500) &&
+        optStr(d, 'reversedByRef', 160) &&
+        optStr(d, 'reversedByEntryNo', 128) &&
+        optStr(d, 'serverUpdatedBy', 128);
     }
 
     function isValidInvoiceSummaryUpdate() {
@@ -477,355 +568,342 @@ service cloud.firestore {
           'paidAmount', 'status', 'payments', 'cancelReason', 'updatedAt', 'serverUpdatedAt', 'serverUpdatedBy'
         ]) &&
         (!('paidAmount' in d) || !('total' in d) || !(d.paidAmount is number) || !(d.total is number) || d.paidAmount <= d.total + 0.05) &&
-        (!('serverUpdatedBy' in d) || isNullableOptionalString(d.serverUpdatedBy, 128));
+        optStr(d, 'serverUpdatedBy', 128);
     }
 
-    function isValidErpDocWrite(col) {
-      let d = request.resource.data;
+    function isValidUserAccountDoc(d) {
       return isReasonablePayload() &&
-        (col != 'invoices' || (
-          (!('total' in d) || (d.total is number && d.total >= 0)) &&
-          (!('subtotal' in d) || (d.subtotal is number && d.subtotal >= 0)) &&
-          (!('discount' in d) || (d.discount is number && d.discount >= 0)) &&
-          (!('discountAmount' in d) || (d.discountAmount is number && d.discountAmount >= 0)) &&
-          (!('taxAmount' in d) || (d.taxAmount is number && d.taxAmount >= 0)) &&
-          (!('paidAmount' in d) || (d.paidAmount is number && d.paidAmount >= 0)) &&
-          (!('customerName' in d) || isNonEmptyString(d.customerName, 200)) &&
-          (!('currency' in d) || d.currency in ['SDG', 'EGP', 'USD']) &&
-          (!('status' in d) || isNullableOptionalString(d.status, 60)) &&
-          (!('cancelReason' in d) || isNullableOptionalString(d.cancelReason, 500)) &&
-          (!('notes' in d) || isNullableOptionalString(d.notes, 2000)) &&
-          (!('itemsJson' in d) || isNullableOptionalString(d.itemsJson, 200000)) &&
-          (!('payments' in d) || d.payments == null || (d.payments is list && d.payments.size() <= 500))
-        )) &&
-        (col != 'invoice_payments' || (
-          (!('amount' in d) || (d.amount is number && d.amount > 0)) &&
-          (!('currency' in d) || d.currency in ['SDG', 'EGP', 'USD']) &&
-          (!('cashbox' in d) || isOptionalString(d.cashbox, 120)) &&
-          (!('note' in d) || isNullableOptionalString(d.note, 1000)) &&
-          (!('status' in d) || isOptionalString(d.status, 40)) &&
-          (!('reversalReason' in d) || isNullableOptionalString(d.reversalReason, 500)) &&
-          (!('reversedByRef' in d) || isNullableOptionalString(d.reversedByRef, 160))
-        )) &&
-        (col != 'movements' || (
-          (!('amount' in d) || (d.amount is number && d.amount >= 0)) &&
-          (!('direction' in d) || d.direction in ['وارد', 'منصرف', 'IN', 'OUT', 'INCOME', 'EXPENSE', 'TRANSFER_IN', 'TRANSFER_OUT', 'قبض', 'صرف']) &&
-          (!('currency' in d) || d.currency in ['SDG', 'EGP', 'USD']) &&
-          (!('cashbox' in d) || isNonEmptyString(d.cashbox, 120)) &&
-          (!('description' in d) || isNullableOptionalString(d.description, 1000)) &&
-          (!('note' in d) || isNullableOptionalString(d.note, 1000)) &&
-          (!('reference' in d) || isNullableOptionalString(d.reference, 200)) &&
-          (!('status' in d) || isOptionalString(d.status, 40)) &&
-          (!('reversalReason' in d) || isNullableOptionalString(d.reversalReason, 500)) &&
-          (!('reversedByRef' in d) || isNullableOptionalString(d.reversedByRef, 160))
-        )) &&
-        (col != 'transfers' || (
-          (!('sourceAmount' in d) || (d.sourceAmount is number && d.sourceAmount >= 0)) &&
-          (!('destinationAmount' in d) || (d.destinationAmount is number && d.destinationAmount >= 0)) &&
-          (!('rate' in d) || (d.rate is number && d.rate > 0)) &&
-          (!('sourceCurrency' in d) || d.sourceCurrency in ['SDG', 'EGP', 'USD']) &&
-          (!('destinationCurrency' in d) || d.destinationCurrency in ['SDG', 'EGP', 'USD']) &&
-          (!('sourceCashbox' in d) || isOptionalString(d.sourceCashbox, 120)) &&
-          (!('destinationCashbox' in d) || isOptionalString(d.destinationCashbox, 120)) &&
-          (!('description' in d) || isNullableOptionalString(d.description, 1000)) &&
-          (!('status' in d) || isOptionalString(d.status, 40)) &&
-          (!('reversalReason' in d) || isNullableOptionalString(d.reversalReason, 500)) &&
-          (!('reversedByRef' in d) || isNullableOptionalString(d.reversedByRef, 160))
-        )) &&
-        (col != 'deleted_records' || (
-          isNonEmptyString(d.collection, 64) &&
-          ((('docId' in d) && isNonEmptyString(d.docId, 160)) || (('entityId' in d) && isNonEmptyString(d.entityId, 160))) &&
-          (!('aliases' in d) || (d.aliases is list && d.aliases.size() <= 50)) &&
-          (!('deletedBy' in d) || isNullableOptionalString(d.deletedBy, 120))
-        )) &&
-        (col != 'stock_moves' || (
-          (!('quantity' in d) || (d.quantity is number && d.quantity >= 0)) &&
-          (!('kind' in d) || isNonEmptyString(d.kind, 40))
-        )) &&
-        (col != 'inventory_movements' || (
-          (!('quantity' in d) || (d.quantity is number && d.quantity > 0)) &&
-          (!('movementType' in d) || isNonEmptyString(d.movementType, 60))
-        )) &&
-        (col != 'warehouse_stock_balances' || (
-          (!('onHandQty' in d) || (d.onHandQty is number && d.onHandQty >= 0)) &&
-          (!('availableQty' in d) || (d.availableQty is number && d.availableQty >= 0))
-        )) &&
-        (col != 'packaging_rules' || (
-          (!('weightGrams' in d) || (d.weightGrams is number && d.weightGrams > 0)) &&
-          (!('cansPerCarton' in d) || (d.cansPerCarton is number && d.cansPerCarton > 0))
-        )) &&
-        (col != 'purchase_receipts' || (
-          (!('receivedQty' in d) || (d.receivedQty is number && d.receivedQty > 0)) &&
-          (!('acceptedQty' in d) || (d.acceptedQty is number && d.acceptedQty >= 0)) &&
-          (!('rejectedQty' in d) || (d.rejectedQty is number && d.rejectedQty >= 0))
-        )) &&
-        (col != 'production_orders' || (
-          (!('targetCartons' in d) || (d.targetCartons is number && d.targetCartons > 0)) &&
-          (!('packageWeightGrams' in d) || (d.packageWeightGrams is number && d.packageWeightGrams > 0))
-        )) &&
-        (col != 'qc_inspections' || (
-          (!('inspectedQty' in d) || (d.inspectedQty is number && d.inspectedQty > 0)) &&
-          (!('acceptedQty' in d) || (d.acceptedQty is number && d.acceptedQty >= 0)) &&
-          (!('rejectedQty' in d) || (d.rejectedQty is number && d.rejectedQty >= 0))
-        )) &&
-        (col != 'user_accounts' || (
-          (!('userCode' in d) || isNonEmptyString(d.userCode, 128)) &&
-          (!('username' in d) || isNonEmptyString(d.username, 120)) &&
-          (!('fullName' in d) || isNullableOptionalString(d.fullName, 160)) &&
-          (!('phoneOrEmail' in d) || isNullableOptionalString(d.phoneOrEmail, 160)) &&
-          (!('pinOrPassword' in d) || isNullableOptionalString(d.pinOrPassword, 256)) &&
-          (!('role' in d) || isNullableOptionalString(d.role, 120)) &&
-          (!('branch' in d) || isNullableOptionalString(d.branch, 120)) &&
-          (!('permissions' in d) || isNullableOptionalString(d.permissions, 2000)) &&
-          (!('linkedUid' in d) || isNullableOptionalString(d.linkedUid, 128)) &&
-          (!('remoteServerId' in d) || isNullableOptionalString(d.remoteServerId, 128)) &&
-          (!('serverSyncToken' in d) || isNullableOptionalString(d.serverSyncToken, 160)) &&
-          (!('syncStatus' in d) || isNullableOptionalString(d.syncStatus, 60)) &&
-          (!('deviceId' in d) || isNullableOptionalString(d.deviceId, 160)) &&
-          (!('active' in d) || d.active is bool)
-        )) &&
-        (col != 'accounting_accounts' || (
-          (!('accountCode' in d) || isNonEmptyString(d.accountCode, 32)) &&
-          (!('nameAr' in d) || isNonEmptyString(d.nameAr, 160))
-        )) &&
-        (col != 'journal_entries' || (
-          (!('totalDebit' in d) || (d.totalDebit is number && d.totalDebit >= 0)) &&
-          (!('totalCredit' in d) || (d.totalCredit is number && d.totalCredit >= 0)) &&
-          (!('totalDebit' in d) || !('totalCredit' in d) || (d.totalDebit - d.totalCredit < 0.001 && d.totalCredit - d.totalDebit < 0.001))
-        )) &&
-        (col != 'journal_lines' || (
-          (!('debit' in d) || (d.debit is number && d.debit >= 0)) &&
-          (!('credit' in d) || (d.credit is number && d.credit >= 0))
-        )) &&
-        (col != 'audit_logs' || (
-          (!('action' in d) || isNullableOptionalString(d.action, 120)) &&
-          (!('actor' in d) || isNullableOptionalString(d.actor, 120)) &&
-          (!('detail' in d) || isNullableOptionalString(d.detail, 2000))
-        )) &&
-        (col != 'lab_formula_summaries' || (
-          !('ingredientsJson' in d) &&
-          !('ingredients' in d) &&
-          !('confidentialCiphertext' in d) &&
-          !('saltBase64' in d) &&
-          !('ivBase64' in d)
-        )) &&
-        (col != 'lab_experiments' || (
-          !('ingredientsJson' in d) &&
-          !('confidentialCiphertext' in d) &&
-          !('saltBase64' in d) &&
-          !('ivBase64' in d)
-        )) &&
-        (col != 'raw_material_price_history' || (
-          (!('newPrice' in d) || (d.newPrice is number && d.newPrice >= 0)) &&
-          (!('previousPrice' in d) || (d.previousPrice is number && d.previousPrice >= 0))
-        )) &&
-        isValidOperationalDocWrite(col, d);
+        optNonEmptyStr(d, 'userCode', 128) &&
+        optNonEmptyStr(d, 'username', 120) &&
+        optStr(d, 'fullName', 160) &&
+        optStr(d, 'phoneOrEmail', 160) &&
+        optStr(d, 'pinOrPassword', 256) &&
+        optStr(d, 'role', 120) &&
+        optStr(d, 'branch', 120) &&
+        optStr(d, 'permissions', 2000) &&
+        optStr(d, 'linkedUid', 128) &&
+        optStr(d, 'remoteServerId', 128) &&
+        optStr(d, 'serverSyncToken', 160) &&
+        optStr(d, 'syncStatus', 60) &&
+        optStr(d, 'deviceId', 160) &&
+        (!('active' in d) || d.active is bool);
     }
 
-    function isValidOperationalDocWrite(col, d) {
-      return (col != 'shift_production_logs' || (
-          (!('syncUuid' in d) || isNonEmptyString(d.syncUuid, 128)) &&
-          (!('shiftDate' in d) || isNonEmptyString(d.shiftDate, 40)) &&
-          (!('shiftName' in d) || isNullableOptionalString(d.shiftName, 80)) &&
-          (!('shiftCode' in d) || isNullableOptionalString(d.shiftCode, 80)) &&
-          (!('lineNo' in d) || (d.lineNo is number && d.lineNo >= 1 && d.lineNo <= 20)) &&
-          (!('lineGroup' in d) || isNullableOptionalString(d.lineGroup, 120)) &&
-          (!('engineerName' in d) || isNullableOptionalString(d.engineerName, 160)) &&
-          (!('engineerUsername' in d) || isNullableOptionalString(d.engineerUsername, 120)) &&
-          (!('batchNo' in d) || isNullableOptionalString(d.batchNo, 120)) &&
-          (!('productName' in d) || isNullableOptionalString(d.productName, 200)) &&
-          (!('packageSize' in d) || isNullableOptionalString(d.packageSize, 60)) &&
-          (!('productType' in d) || isNullableOptionalString(d.productType, 60)) &&
-          (!('kettleWeightKg' in d) || (d.kettleWeightKg is number && d.kettleWeightKg >= 0)) &&
-          (!('targetCartons' in d) || (d.targetCartons is number && d.targetCartons >= 0)) &&
-          (!('producedCartons' in d) || (d.producedCartons is number && d.producedCartons >= 0)) &&
-          (!('emptyCansUsed' in d) || (d.emptyCansUsed is number && d.emptyCansUsed >= 0)) &&
-          (!('emptyCartonsUsed' in d) || (d.emptyCartonsUsed is number && d.emptyCartonsUsed >= 0)) &&
-          (!('wasteCans' in d) || (d.wasteCans is number && d.wasteCans >= 0)) &&
-          (!('maxWasteAllowed' in d) || (d.maxWasteAllowed is number && d.maxWasteAllowed >= 0)) &&
-          (!('extraCans' in d) || (d.extraCans is number && d.extraCans >= 0)) &&
-          (!('weightErrors' in d) || (d.weightErrors is number && d.weightErrors >= 0)) &&
-          (!('stickerErrors' in d) || (d.stickerErrors is number && d.stickerErrors >= 0)) &&
-          (!('technicalDowntimeMin' in d) || (d.technicalDowntimeMin is number && d.technicalDowntimeMin >= 0)) &&
-          (!('materialDowntimeMin' in d) || (d.materialDowntimeMin is number && d.materialDowntimeMin >= 0)) &&
-          (!('workersCount' in d) || (d.workersCount is number && d.workersCount >= 0)) &&
-          (!('activeLinesCount' in d) || (d.activeLinesCount is number && d.activeLinesCount >= 0)) &&
-          (!('workersPresent' in d) || (d.workersPresent is number && d.workersPresent >= 0)) &&
-          (!('workersRequired' in d) || (d.workersRequired is number && d.workersRequired >= 0)) &&
-          (!('downtimeReason' in d) || isNullableOptionalString(d.downtimeReason, 1000)) &&
-          (!('qualityStatus' in d) || isNullableOptionalString(d.qualityStatus, 80)) &&
-          (!('qualityReviewedBy' in d) || isNullableOptionalString(d.qualityReviewedBy, 160)) &&
-          (!('notes' in d) || isNullableOptionalString(d.notes, 2000)) &&
-          (!('branch' in d) || isNullableOptionalString(d.branch, 160)) &&
-          (!('createdBy' in d) || isNullableOptionalString(d.createdBy, 128))
-        )) &&
-        (col != 'press_machines' || (
-          (!('syncUuid' in d) || isNonEmptyString(d.syncUuid, 128)) &&
-          (!('pressCode' in d) || isNullableOptionalString(d.pressCode, 80)) &&
-          (!('machineCode' in d) || isNullableOptionalString(d.machineCode, 80)) &&
-          (!('name' in d) || isNonEmptyString(d.name, 160)) &&
-          (!('machineName' in d) || isNonEmptyString(d.machineName, 160)) &&
-          (!('location' in d) || isNullableOptionalString(d.location, 160)) &&
-          (!('lineCategory' in d) || isNullableOptionalString(d.lineCategory, 80)) &&
-          (!('status' in d) || d.status in ['جاهز', 'تحت الصيانة', 'متوقف', 'يحتاج قطع غيار', 'يعمل بكفاءة']) &&
-          (!('pressStatus' in d) || isNullableOptionalString(d.pressStatus, 80)) &&
-          (!('lastMaintenanceDate' in d) || isNullableOptionalString(d.lastMaintenanceDate, 40)) &&
-          (!('nextMaintenanceDate' in d) || isNullableOptionalString(d.nextMaintenanceDate, 40)) &&
-          (!('assignedSupervisor' in d) || isNullableOptionalString(d.assignedSupervisor, 160)) &&
-          (!('assignedOperator' in d) || isNullableOptionalString(d.assignedOperator, 160)) &&
-          (!('notes' in d) || isNullableOptionalString(d.notes, 2000)) &&
-          (!('branch' in d) || isNullableOptionalString(d.branch, 160)) &&
-          (!('updatedBy' in d) || isNullableOptionalString(d.updatedBy, 160))
-        )) &&
-        (col != 'tool_custodies' || (
-          (!('syncUuid' in d) || isNonEmptyString(d.syncUuid, 128)) &&
-          (!('custodyNo' in d) || isNullableOptionalString(d.custodyNo, 80)) &&
-          (!('toolCode' in d) || isNullableOptionalString(d.toolCode, 80)) &&
-          (!('toolName' in d) || isNonEmptyString(d.toolName, 200)) &&
-          (!('department' in d) || isNullableOptionalString(d.department, 120)) &&
-          (!('custodianName' in d) || isNullableOptionalString(d.custodianName, 160)) &&
-          (!('custodianUsername' in d) || isNullableOptionalString(d.custodianUsername, 120)) &&
-          (!('deliveredQty' in d) || (d.deliveredQty is number && d.deliveredQty >= 0)) &&
-          (!('countedQty' in d) || (d.countedQty is number && d.countedQty >= 0)) &&
-          (!('missingQty' in d) || (d.missingQty is number && d.missingQty >= 0)) &&
-          (!('quantityIssued' in d) || (d.quantityIssued is number && d.quantityIssued >= 0)) &&
-          (!('quantityReturned' in d) || (d.quantityReturned is number && d.quantityReturned >= 0)) &&
-          (!('damagedCount' in d) || (d.damagedCount is number && d.damagedCount >= 0)) &&
-          (!('deliveryCondition' in d) || isNullableOptionalString(d.deliveryCondition, 120)) &&
-          (!('monthlyAuditStatus' in d) || isNullableOptionalString(d.monthlyAuditStatus, 80)) &&
-          (!('status' in d) || isNullableOptionalString(d.status, 80)) &&
-          (!('deliveryDate' in d) || isNullableOptionalString(d.deliveryDate, 40)) &&
-          (!('issuedDate' in d) || isNullableOptionalString(d.issuedDate, 40)) &&
-          (!('actionTaken' in d) || isNullableOptionalString(d.actionTaken, 500)) &&
-          (!('notes' in d) || isNullableOptionalString(d.notes, 2000)) &&
-          (!('branch' in d) || isNullableOptionalString(d.branch, 160)) &&
-          (!('updatedBy' in d) || isNullableOptionalString(d.updatedBy, 160))
-        )) &&
-        (col != 'daily_checklists' || (
-          (!('syncUuid' in d) || isNonEmptyString(d.syncUuid, 128)) &&
-          (!('dateKey' in d) || isNonEmptyString(d.dateKey, 40)) &&
-          (!('roleKey' in d) || isNonEmptyString(d.roleKey, 80)) &&
-          (!('assigneeName' in d) || isNullableOptionalString(d.assigneeName, 160)) &&
-          (!('assigneeUsername' in d) || isNullableOptionalString(d.assigneeUsername, 120)) &&
-          (!('assigneeUid' in d) || isNullableOptionalString(d.assigneeUid, 128)) &&
-          (!('createdByUid' in d) || isNullableOptionalString(d.createdByUid, 128)) &&
-          (!('title' in d) || isNonEmptyString(d.title, 300)) &&
-          (!('metricTarget' in d) || isNullableOptionalString(d.metricTarget, 160)) &&
-          (!('completed' in d) || d.completed is bool) &&
-          (!('completedAt' in d) || d.completedAt == null || (d.completedAt is number && d.completedAt >= 0)) &&
-          (!('note' in d) || isNullableOptionalString(d.note, 2000)) &&
-          (!('branch' in d) || isNullableOptionalString(d.branch, 160))
-        )) &&
-        (col != 'employee_tasks' || (
-          (!('syncUuid' in d) || isNonEmptyString(d.syncUuid, 128)) &&
-          (!('taskCode' in d) || isNullableOptionalString(d.taskCode, 80)) &&
-          (!('title' in d) || isNonEmptyString(d.title, 300)) &&
-          (!('description' in d) || isNullableOptionalString(d.description, 2000)) &&
-          (!('department' in d) || isNullableOptionalString(d.department, 120)) &&
-          (!('roleKey' in d) || isNullableOptionalString(d.roleKey, 80)) &&
-          (!('assigneeName' in d) || isNullableOptionalString(d.assigneeName, 160)) &&
-          (!('assigneeUsername' in d) || isNullableOptionalString(d.assigneeUsername, 120)) &&
-          (!('assigneeUid' in d) || isNullableOptionalString(d.assigneeUid, 128)) &&
-          (!('createdByUid' in d) || isNullableOptionalString(d.createdByUid, 128)) &&
-          (!('assignedBy' in d) || isNullableOptionalString(d.assignedBy, 160)) &&
-          (!('createdBy' in d) || isNullableOptionalString(d.createdBy, 160)) &&
-          (!('priority' in d) || isNullableOptionalString(d.priority, 40)) &&
-          (!('status' in d) || d.status in ['لم يبدأ', 'قيد الانتظار', 'جاري', 'مكتمل', 'متأخر']) &&
-          (!('completionPercent' in d) || (d.completionPercent is number && d.completionPercent >= 0 && d.completionPercent <= 100)) &&
-          (!('startDate' in d) || isNullableOptionalString(d.startDate, 40)) &&
-          (!('dueDate' in d) || isNullableOptionalString(d.dueDate, 40)) &&
-          (!('indicatorTarget' in d) || isNullableOptionalString(d.indicatorTarget, 200)) &&
-          (!('targetValue' in d) || isNullableOptionalString(d.targetValue, 200)) &&
-          (!('achievedValue' in d) || isNullableOptionalString(d.achievedValue, 200)) &&
-          (!('hasDeviation' in d) || d.hasDeviation is bool) &&
-          (!('notes' in d) || isNullableOptionalString(d.notes, 2000)) &&
-          (!('branch' in d) || isNullableOptionalString(d.branch, 160))
-        )) &&
-        (col != 'seqaofa_entries' || (
-          (!('syncUuid' in d) || isNonEmptyString(d.syncUuid, 128)) &&
-          (!('entryDate' in d) || isNullableOptionalString(d.entryDate, 40)) &&
-          (!('hub' in d) || isNullableOptionalString(d.hub, 80)) &&
-          (!('custodianName' in d) || isNonEmptyString(d.custodianName, 160)) &&
-          (!('direction' in d) || d.direction in ['وارد', 'منصرف', 'IN', 'OUT']) &&
-          (!('amountSdg' in d) || (d.amountSdg is number && d.amountSdg >= 0)) &&
-          (!('exchangeRate' in d) || (d.exchangeRate is number && d.exchangeRate >= 0)) &&
-          (!('equivalentEgp' in d) || (d.equivalentEgp is number && d.equivalentEgp >= 0)) &&
-          (!('counterparty' in d) || isNullableOptionalString(d.counterparty, 200)) &&
-          (!('purpose' in d) || isNullableOptionalString(d.purpose, 500)) &&
-          (!('referenceNo' in d) || isNullableOptionalString(d.referenceNo, 120)) &&
-          (!('referenceCode' in d) || isNullableOptionalString(d.referenceCode, 120)) &&
-          (!('notes' in d) || isNullableOptionalString(d.notes, 2000)) &&
-          (!('branch' in d) || isNullableOptionalString(d.branch, 160)) &&
-          (!('createdBy' in d) || isNullableOptionalString(d.createdBy, 128)) &&
-          (!('recordedBy' in d) || isNullableOptionalString(d.recordedBy, 128))
-        )) &&
-        (col != 'in_transit_shipments' || (
-          (!('syncUuid' in d) || isNonEmptyString(d.syncUuid, 128)) &&
-          (!('shipmentCode' in d) || isNullableOptionalString(d.shipmentCode, 80)) &&
-          (!('dispatchDate' in d) || isNullableOptionalString(d.dispatchDate, 40)) &&
-          (!('invoiceRef' in d) || isNullableOptionalString(d.invoiceRef, 120)) &&
-          (!('carrierName' in d) || isNullableOptionalString(d.carrierName, 160)) &&
-          (!('driverOrCarrier' in d) || isNullableOptionalString(d.driverOrCarrier, 160)) &&
-          (!('destinationBranch' in d) || isNullableOptionalString(d.destinationBranch, 160)) &&
-          (!('destinationHub' in d) || isNullableOptionalString(d.destinationHub, 120)) &&
-          (!('cartons116' in d) || (d.cartons116 is number && d.cartons116 >= 0)) &&
-          (!('cartons1Kg' in d) || (d.cartons1Kg is number && d.cartons1Kg >= 0)) &&
-          (!('cartonsGallon' in d) || (d.cartonsGallon is number && d.cartonsGallon >= 0)) &&
-          (!('customsSdg' in d) || (d.customsSdg is number && d.customsSdg >= 0)) &&
-          (!('freightEgp' in d) || (d.freightEgp is number && d.freightEgp >= 0)) &&
-          (!('status' in d) || d.status in ['خرج من مصنع مصر', 'في الطريق', 'في الجمارك', 'تم الاستلام']) &&
-          (!('receivedDate' in d) || isNullableOptionalString(d.receivedDate, 40)) &&
-          (!('receivedBy' in d) || isNullableOptionalString(d.receivedBy, 160)) &&
-          (!('receivedAt' in d) || d.receivedAt == null || (d.receivedAt is number && d.receivedAt >= 0)) &&
-          (!('notes' in d) || isNullableOptionalString(d.notes, 2000)) &&
-          (!('branch' in d) || isNullableOptionalString(d.branch, 160)) &&
-          (!('createdBy' in d) || isNullableOptionalString(d.createdBy, 128))
-        )) &&
-        (col != 'financial_budgets' || (
-          (!('syncUuid' in d) || isNonEmptyString(d.syncUuid, 128)) &&
-          (!('periodKey' in d) || isNullableOptionalString(d.periodKey, 40)) &&
-          (!('periodMonth' in d) || isNullableOptionalString(d.periodMonth, 40)) &&
-          (!('category' in d) || isNonEmptyString(d.category, 120)) &&
-          (!('department' in d) || isNullableOptionalString(d.department, 120)) &&
-          (!('responsibleName' in d) || isNullableOptionalString(d.responsibleName, 160)) &&
-          (!('supervisorName' in d) || isNullableOptionalString(d.supervisorName, 160)) &&
-          (!('currency' in d) || d.currency in ['SDG', 'EGP', 'USD']) &&
-          (!('plannedAmount' in d) || (d.plannedAmount is number && d.plannedAmount >= 0)) &&
-          (!('actualAmount' in d) || (d.actualAmount is number && d.actualAmount >= 0)) &&
-          (!('deviationPercent' in d) || (d.deviationPercent is number && d.deviationPercent >= 0)) &&
-          (!('maxDeviationPercent' in d) || (d.maxDeviationPercent is number && d.maxDeviationPercent >= 0 && d.maxDeviationPercent <= 100)) &&
-          (!('maxAllowedDeviationPercent' in d) || (d.maxAllowedDeviationPercent is number && d.maxAllowedDeviationPercent >= 0 && d.maxAllowedDeviationPercent <= 100)) &&
-          (!('notes' in d) || isNullableOptionalString(d.notes, 2000)) &&
-          (!('branch' in d) || isNullableOptionalString(d.branch, 160)) &&
-          (!('updatedBy' in d) || isNullableOptionalString(d.updatedBy, 160))
-        )) &&
-        (col != 'employee_rewards' || (
-          (!('syncUuid' in d) || isNonEmptyString(d.syncUuid, 128)) &&
-          (!('periodKey' in d) || isNullableOptionalString(d.periodKey, 40)) &&
-          (!('periodLabel' in d) || isNullableOptionalString(d.periodLabel, 60)) &&
-          (!('employeeName' in d) || isNonEmptyString(d.employeeName, 160)) &&
-          (!('employeeUsername' in d) || isNullableOptionalString(d.employeeUsername, 120)) &&
-          (!('roleKey' in d) || isNullableOptionalString(d.roleKey, 80)) &&
-          (!('roleTitle' in d) || isNullableOptionalString(d.roleTitle, 160)) &&
-          (!('completionPercent' in d) || (d.completionPercent is number && d.completionPercent >= 0 && d.completionPercent <= 100)) &&
-          (!('deviationPercent' in d) || (d.deviationPercent is number && d.deviationPercent >= 0 && d.deviationPercent <= 100)) &&
-          (!('errorCount' in d) || (d.errorCount is number && d.errorCount >= 0)) &&
-          (!('innovationCount' in d) || (d.innovationCount is number && d.innovationCount >= 0)) &&
-          (!('bonusTier' in d) || d.bonusTier in ['المستوى الأول (3 شهور)', 'المستوى الثاني (4 شهور)', 'المستوى الثالث (5 شهور)', 'غير مستوفٍ للشرط']) &&
-          (!('bonusMonths' in d) || d.bonusMonths in [0, 3, 4, 5]) &&
-          (!('evaluatedBy' in d) || isNullableOptionalString(d.evaluatedBy, 160)) &&
-          (!('notes' in d) || isNullableOptionalString(d.notes, 2000)) &&
-          (!('branch' in d) || isNullableOptionalString(d.branch, 160))
-        ));
+    function isValidInvoiceDoc(d) {
+      return isReasonablePayload() &&
+        optNumGe0(d, 'total') &&
+        optNumGe0(d, 'subtotal') &&
+        optNumGe0(d, 'discount') &&
+        optNumGe0(d, 'discountAmount') &&
+        optNumGe0(d, 'taxAmount') &&
+        optNumGe0(d, 'paidAmount') &&
+        optNonEmptyStr(d, 'customerName', 200) &&
+        optCurrency(d, 'currency') &&
+        optStr(d, 'status', 60) &&
+        optStr(d, 'cancelReason', 500) &&
+        optStr(d, 'notes', 2000) &&
+        optStr(d, 'itemsJson', 200000) &&
+        (!('payments' in d) || d.payments == null || (d.payments is list && d.payments.size() <= 500));
+    }
+
+    function isValidInvoicePaymentDoc(d) {
+      return isReasonablePayload() &&
+        optNumGt0(d, 'amount') &&
+        optCurrency(d, 'currency') &&
+        optNonNullStr(d, 'cashbox', 120) &&
+        optStr(d, 'note', 1000) &&
+        optNonNullStr(d, 'status', 40) &&
+        optStr(d, 'reversalReason', 500) &&
+        optStr(d, 'reversedByRef', 160);
+    }
+
+    function isValidMovementDoc(d) {
+      return isReasonablePayload() &&
+        optNumGe0(d, 'amount') &&
+        (!('direction' in d) || d.direction in ['وارد', 'منصرف', 'IN', 'OUT', 'INCOME', 'EXPENSE', 'TRANSFER_IN', 'TRANSFER_OUT', 'قبض', 'صرف']) &&
+        optCurrency(d, 'currency') &&
+        optNonEmptyStr(d, 'cashbox', 120) &&
+        optStr(d, 'description', 1000) &&
+        optStr(d, 'note', 1000) &&
+        optStr(d, 'reference', 200) &&
+        optNonNullStr(d, 'status', 40) &&
+        optStr(d, 'reversalReason', 500) &&
+        optStr(d, 'reversedByRef', 160);
+    }
+
+    function isValidTransferDoc(d) {
+      return isReasonablePayload() &&
+        optNumGe0(d, 'sourceAmount') &&
+        optNumGe0(d, 'destinationAmount') &&
+        optNumGt0(d, 'rate') &&
+        optCurrency(d, 'sourceCurrency') &&
+        optCurrency(d, 'destinationCurrency') &&
+        optNonNullStr(d, 'sourceCashbox', 120) &&
+        optNonNullStr(d, 'destinationCashbox', 120) &&
+        optStr(d, 'description', 1000) &&
+        optNonNullStr(d, 'status', 40) &&
+        optStr(d, 'reversalReason', 500) &&
+        optStr(d, 'reversedByRef', 160);
+    }
+
+    function isValidDeletedRecordDoc(d) {
+      return isReasonablePayload() &&
+        isNonEmptyString(d.collection, 64) &&
+        ((('docId' in d) && isNonEmptyString(d.docId, 160)) || (('entityId' in d) && isNonEmptyString(d.entityId, 160))) &&
+        (!('aliases' in d) || (d.aliases is list && d.aliases.size() <= 50)) &&
+        optStr(d, 'deletedBy', 120);
+    }
+
+    function isValidShiftProductionLogDoc(d) {
+      return isReasonablePayload() &&
+        optNonEmptyStr(d, 'syncUuid', 128) &&
+        optNonEmptyStr(d, 'shiftDate', 40) &&
+        optStr(d, 'shiftName', 80) &&
+        optStr(d, 'shiftCode', 80) &&
+        (!('lineNo' in d) || (d.lineNo is number && d.lineNo >= 1 && d.lineNo <= 20)) &&
+        optStr(d, 'lineGroup', 120) &&
+        optStr(d, 'engineerName', 160) &&
+        optStr(d, 'engineerUsername', 120) &&
+        optStr(d, 'batchNo', 120) &&
+        optStr(d, 'productName', 200) &&
+        optStr(d, 'packageSize', 60) &&
+        optStr(d, 'productType', 60) &&
+        optNumGe0(d, 'kettleWeightKg') &&
+        optNumGe0(d, 'targetCartons') &&
+        optNumGe0(d, 'producedCartons') &&
+        optNumGe0(d, 'emptyCansUsed') &&
+        optNumGe0(d, 'emptyCartonsUsed') &&
+        optNumGe0(d, 'wasteCans') &&
+        optNumGe0(d, 'maxWasteAllowed') &&
+        optNumGe0(d, 'extraCans') &&
+        optNumGe0(d, 'weightErrors') &&
+        optNumGe0(d, 'stickerErrors') &&
+        optNumGe0(d, 'technicalDowntimeMin') &&
+        optNumGe0(d, 'materialDowntimeMin') &&
+        optNumGe0(d, 'workersCount') &&
+        optNumGe0(d, 'activeLinesCount') &&
+        optNumGe0(d, 'workersPresent') &&
+        optNumGe0(d, 'workersRequired') &&
+        optStr(d, 'downtimeReason', 1000) &&
+        optStr(d, 'qualityStatus', 80) &&
+        optStr(d, 'qualityReviewedBy', 160) &&
+        optStr(d, 'notes', 2000) &&
+        optStr(d, 'branch', 160) &&
+        optStr(d, 'createdBy', 128);
+    }
+
+    function isValidPressMachineDoc(d) {
+      return isReasonablePayload() &&
+        optNonEmptyStr(d, 'syncUuid', 128) &&
+        optStr(d, 'pressCode', 80) &&
+        optStr(d, 'machineCode', 80) &&
+        optNonEmptyStr(d, 'name', 160) &&
+        optNonEmptyStr(d, 'machineName', 160) &&
+        optStr(d, 'location', 160) &&
+        optStr(d, 'lineCategory', 80) &&
+        (!('status' in d) || d.status in ['جاهز', 'تحت الصيانة', 'متوقف', 'يحتاج قطع غيار', 'يعمل بكفاءة']) &&
+        optStr(d, 'pressStatus', 80) &&
+        optStr(d, 'lastMaintenanceDate', 40) &&
+        optStr(d, 'nextMaintenanceDate', 40) &&
+        optStr(d, 'assignedSupervisor', 160) &&
+        optStr(d, 'assignedOperator', 160) &&
+        optStr(d, 'notes', 2000) &&
+        optStr(d, 'branch', 160) &&
+        optStr(d, 'updatedBy', 160);
+    }
+
+    function isValidToolCustodyDoc(d) {
+      return isReasonablePayload() &&
+        optNonEmptyStr(d, 'syncUuid', 128) &&
+        optStr(d, 'custodyNo', 80) &&
+        optStr(d, 'toolCode', 80) &&
+        optNonEmptyStr(d, 'toolName', 200) &&
+        optStr(d, 'department', 120) &&
+        optStr(d, 'custodianName', 160) &&
+        optStr(d, 'custodianUsername', 120) &&
+        optNumGe0(d, 'deliveredQty') &&
+        optNumGe0(d, 'countedQty') &&
+        optNumGe0(d, 'missingQty') &&
+        optNumGe0(d, 'quantityIssued') &&
+        optNumGe0(d, 'quantityReturned') &&
+        optNumGe0(d, 'damagedCount') &&
+        optStr(d, 'deliveryCondition', 120) &&
+        optStr(d, 'monthlyAuditStatus', 80) &&
+        optStr(d, 'status', 80) &&
+        optStr(d, 'deliveryDate', 40) &&
+        optStr(d, 'issuedDate', 40) &&
+        optStr(d, 'actionTaken', 500) &&
+        optStr(d, 'notes', 2000) &&
+        optStr(d, 'branch', 160) &&
+        optStr(d, 'updatedBy', 160);
+    }
+
+    function isValidDailyChecklistDoc(d) {
+      return isReasonablePayload() &&
+        optNonEmptyStr(d, 'syncUuid', 128) &&
+        optNonEmptyStr(d, 'dateKey', 40) &&
+        optNonEmptyStr(d, 'roleKey', 80) &&
+        optStr(d, 'assigneeName', 160) &&
+        optStr(d, 'assigneeUsername', 120) &&
+        optStr(d, 'assigneeUid', 128) &&
+        optStr(d, 'createdByUid', 128) &&
+        optNonEmptyStr(d, 'title', 300) &&
+        optStr(d, 'metricTarget', 160) &&
+        (!('completed' in d) || d.completed is bool) &&
+        optNullableNonNegNum(d, 'completedAt') &&
+        optStr(d, 'note', 2000) &&
+        optStr(d, 'branch', 160);
+    }
+
+    function isValidEmployeeTaskDoc(d) {
+      return isReasonablePayload() &&
+        optNonEmptyStr(d, 'syncUuid', 128) &&
+        optStr(d, 'taskCode', 80) &&
+        optNonEmptyStr(d, 'title', 300) &&
+        optStr(d, 'description', 2000) &&
+        optStr(d, 'department', 120) &&
+        optStr(d, 'roleKey', 80) &&
+        optStr(d, 'assigneeName', 160) &&
+        optStr(d, 'assigneeUsername', 120) &&
+        optStr(d, 'assigneeUid', 128) &&
+        optStr(d, 'createdByUid', 128) &&
+        optStr(d, 'assignedBy', 160) &&
+        optStr(d, 'createdBy', 160) &&
+        optStr(d, 'priority', 40) &&
+        (!('status' in d) || d.status in ['لم يبدأ', 'قيد الانتظار', 'جاري', 'مكتمل', 'متأخر']) &&
+        optPct(d, 'completionPercent') &&
+        optStr(d, 'startDate', 40) &&
+        optStr(d, 'dueDate', 40) &&
+        optStr(d, 'indicatorTarget', 200) &&
+        optStr(d, 'targetValue', 200) &&
+        optStr(d, 'achievedValue', 200) &&
+        (!('hasDeviation' in d) || d.hasDeviation is bool) &&
+        optStr(d, 'notes', 2000) &&
+        optStr(d, 'branch', 160);
+    }
+
+    function isValidSeqaofaEntryDoc(d) {
+      return isReasonablePayload() &&
+        optNonEmptyStr(d, 'syncUuid', 128) &&
+        optStr(d, 'entryDate', 40) &&
+        optStr(d, 'hub', 80) &&
+        optNonEmptyStr(d, 'custodianName', 160) &&
+        (!('direction' in d) || d.direction in ['وارد', 'منصرف', 'IN', 'OUT']) &&
+        optNumGe0(d, 'amountSdg') &&
+        optNumGe0(d, 'exchangeRate') &&
+        optNumGe0(d, 'equivalentEgp') &&
+        optStr(d, 'counterparty', 200) &&
+        optStr(d, 'purpose', 500) &&
+        optStr(d, 'referenceNo', 120) &&
+        optStr(d, 'referenceCode', 120) &&
+        optStr(d, 'notes', 2000) &&
+        optStr(d, 'branch', 160) &&
+        optStr(d, 'createdBy', 128) &&
+        optStr(d, 'recordedBy', 128);
+    }
+
+    function isValidInTransitShipmentDoc(d) {
+      return isReasonablePayload() &&
+        optNonEmptyStr(d, 'syncUuid', 128) &&
+        optStr(d, 'shipmentCode', 80) &&
+        optStr(d, 'dispatchDate', 40) &&
+        optStr(d, 'invoiceRef', 120) &&
+        optStr(d, 'carrierName', 160) &&
+        optStr(d, 'driverOrCarrier', 160) &&
+        optStr(d, 'destinationBranch', 160) &&
+        optStr(d, 'destinationHub', 120) &&
+        optNumGe0(d, 'cartons116') &&
+        optNumGe0(d, 'cartons1Kg') &&
+        optNumGe0(d, 'cartonsGallon') &&
+        optNumGe0(d, 'customsSdg') &&
+        optNumGe0(d, 'freightEgp') &&
+        (!('status' in d) || d.status in ['خرج من مصنع مصر', 'في الطريق', 'في الجمارك', 'تم الاستلام']) &&
+        optStr(d, 'receivedDate', 40) &&
+        optStr(d, 'receivedBy', 160) &&
+        optNullableNonNegNum(d, 'receivedAt') &&
+        optStr(d, 'notes', 2000) &&
+        optStr(d, 'branch', 160) &&
+        optStr(d, 'createdBy', 128);
+    }
+
+    function isValidFinancialBudgetDoc(d) {
+      return isReasonablePayload() &&
+        optNonEmptyStr(d, 'syncUuid', 128) &&
+        optStr(d, 'periodKey', 40) &&
+        optStr(d, 'periodMonth', 40) &&
+        optNonEmptyStr(d, 'category', 120) &&
+        optStr(d, 'department', 120) &&
+        optStr(d, 'responsibleName', 160) &&
+        optStr(d, 'supervisorName', 160) &&
+        optCurrency(d, 'currency') &&
+        optNumGe0(d, 'plannedAmount') &&
+        optNumGe0(d, 'actualAmount') &&
+        optNumGe0(d, 'deviationPercent') &&
+        optPct(d, 'maxDeviationPercent') &&
+        optPct(d, 'maxAllowedDeviationPercent') &&
+        optStr(d, 'notes', 2000) &&
+        optStr(d, 'branch', 160) &&
+        optStr(d, 'updatedBy', 160);
+    }
+
+    function isValidEmployeeRewardDoc(d) {
+      return isReasonablePayload() &&
+        optNonEmptyStr(d, 'syncUuid', 128) &&
+        optStr(d, 'periodKey', 40) &&
+        optStr(d, 'periodLabel', 60) &&
+        optNonEmptyStr(d, 'employeeName', 160) &&
+        optStr(d, 'employeeUsername', 120) &&
+        optStr(d, 'roleKey', 80) &&
+        optStr(d, 'roleTitle', 160) &&
+        optPct(d, 'completionPercent') &&
+        optPct(d, 'deviationPercent') &&
+        optNumGe0(d, 'errorCount') &&
+        optNumGe0(d, 'innovationCount') &&
+        (!('bonusTier' in d) || d.bonusTier in ['المستوى الأول (3 شهور)', 'المستوى الثاني (4 شهور)', 'المستوى الثالث (5 شهور)', 'غير مستوفٍ للشرط']) &&
+        (!('bonusMonths' in d) || d.bonusMonths in [0, 3, 4, 5]) &&
+        optStr(d, 'evaluatedBy', 160) &&
+        optStr(d, 'notes', 2000) &&
+        optStr(d, 'branch', 160);
+    }
+
+    function isValidGenericErpDocWrite(col) {
+      let d = request.resource.data;
+      return isReasonablePayload() && (
+        !(col in [
+          'stock_moves', 'inventory_movements', 'warehouse_stock_balances', 'packaging_rules',
+          'purchase_receipts', 'production_orders', 'qc_inspections',
+          'accounting_accounts', 'journal_entries', 'journal_lines', 'audit_logs'
+        ]) || (
+          (col != 'stock_moves' || (optNumGe0(d, 'quantity') && optNonEmptyStr(d, 'kind', 40))) &&
+          (col != 'inventory_movements' || (optNumGt0(d, 'quantity') && optNonEmptyStr(d, 'movementType', 60))) &&
+          (col != 'warehouse_stock_balances' || (optNumGe0(d, 'onHandQty') && optNumGe0(d, 'availableQty'))) &&
+          (col != 'packaging_rules' || (optNumGt0(d, 'weightGrams') && optNumGt0(d, 'cansPerCarton'))) &&
+          (col != 'purchase_receipts' || (optNumGt0(d, 'receivedQty') && optNumGe0(d, 'acceptedQty') && optNumGe0(d, 'rejectedQty'))) &&
+          (col != 'production_orders' || (optNumGt0(d, 'targetCartons') && optNumGt0(d, 'packageWeightGrams'))) &&
+          (col != 'qc_inspections' || (optNumGt0(d, 'inspectedQty') && optNumGe0(d, 'acceptedQty') && optNumGe0(d, 'rejectedQty'))) &&
+          (col != 'accounting_accounts' || (optNonEmptyStr(d, 'accountCode', 32) && optNonEmptyStr(d, 'nameAr', 160))) &&
+          (col != 'journal_entries' || (
+            optNumGe0(d, 'totalDebit') &&
+            optNumGe0(d, 'totalCredit') &&
+            (!('totalDebit' in d) || !('totalCredit' in d) || (d.totalDebit - d.totalCredit < 0.001 && d.totalCredit - d.totalDebit < 0.001))
+          )) &&
+          (col != 'journal_lines' || (optNumGe0(d, 'debit') && optNumGe0(d, 'credit'))) &&
+          (col != 'audit_logs' || (optStr(d, 'action', 120) && optStr(d, 'actor', 120) && optStr(d, 'detail', 2000)))
+        )
+      );
     }
 
     function matchesMemberIdentity(m, val) {
+      let uc = m.get('userCode', '');
+      let un = m.get('username', '');
+      let fn = m.get('fullName', '');
+      let em = m.get('email', '');
       return val is string && val.size() > 0 && (
         val == request.auth.uid ||
-        (('userCode' in m) && m.userCode is string && m.userCode.size() > 0 && val == m.userCode) ||
-        (('username' in m) && m.username is string && m.username.size() > 0 && val.lower() == m.username.lower()) ||
-        (('fullName' in m) && m.fullName is string && m.fullName.size() > 0 && val == m.fullName) ||
-        (('email' in m) && m.email is string && m.email.size() > 0 && val.lower() == m.email.lower())
+        (uc is string && uc.size() > 0 && val == uc) ||
+        (un is string && un.size() > 0 && val.lower() == un.lower()) ||
+        (fn is string && fn.size() > 0 && val == fn) ||
+        (em is string && em.size() > 0 && val.lower() == em.lower())
       );
     }
 
@@ -849,114 +927,119 @@ service cloud.firestore {
       return assigneeUidOk && assigneeUserOk;
     }
 
-    // Single-lookup Collection-level Role Authorization Matrices
+    // Single-lookup Collection-level Role Authorization Matrices (shared by generic & subcollection rules)
+    function canReadErpCollectionForMember(m, col) {
+      return isActiveMember(m) && (
+        m.roleKey == 'ADMIN' ||
+        (col in ['system_config', 'system_metadata', 'config']) ||
+        (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch))
+      );
+    }
+
+    function canCreateErpCollectionForMember(m, col) {
+      let d = request.resource.data;
+      return isActiveMember(m) && (
+        m.roleKey == 'ADMIN' ||
+        (col in ['system_metadata', 'system_config', 'app_updates', 'config'] && false) ||
+        (col in ['deleted_records', 'permission_audit_logs'] && m.roleKey == 'MANAGER') ||
+        (col == 'deleted_users' && m.roleKey == 'MANAGER' &&
+          (!('userCode' in d) || !(d.userCode in ['USR-ADMIN', 'USR-HQ-001'])) &&
+          (!('username' in d) || !(d.username is string) || d.username.lower() != 'admin')) ||
+        (col == 'accounting_accounts' && m.roleKey in ['MANAGER', 'ACCOUNTANT']) ||
+        (col in ['journal_entries', 'journal_lines'] && m.roleKey in ['MANAGER', 'ACCOUNTANT', 'DEPUTY_ACCOUNTANT']) ||
+        (col == 'cashboxes' &&
+          m.roleKey in ['MANAGER', 'ACCOUNTANT', 'DEPUTY_ACCOUNTANT'] &&
+          (!('branch' in d) || canMemberAccessBranch(m, d.branch))) ||
+        (col in ['movements', 'transfers', 'daily_closings', 'seqaofa_entries'] &&
+          isTreasuryAuthorized(m) &&
+          (!('branch' in d) || canMemberAccessBranch(m, d.branch))) ||
+        (col in ['financial_budgets', 'employee_rewards'] &&
+          m.roleKey in ['MANAGER', 'ACCOUNTANT'] &&
+          (!('branch' in d) || canMemberAccessBranch(m, d.branch))) ||
+        (col == 'employee_tasks' &&
+          (m.roleKey in ['MANAGER', 'ACCOUNTANT', 'DEPUTY_ACCOUNTANT'] || isSelfOrUnassignedTaskCreate(m, d)) &&
+          (!('branch' in d) || canMemberAccessBranch(m, d.branch))) ||
+        (!(col in ['system_metadata', 'system_config', 'app_updates', 'config', 'deleted_records', 'deleted_users', 'permission_audit_logs', 'accounting_accounts', 'journal_entries', 'journal_lines', 'cashboxes', 'movements', 'transfers', 'daily_closings', 'seqaofa_entries', 'financial_budgets', 'employee_rewards', 'employee_tasks']) &&
+          (!('branch' in d) || canMemberAccessBranch(m, d.branch)))
+      );
+    }
+
+    function canUpdateErpCollectionForMember(m, col) {
+      let d = request.resource.data;
+      return isActiveMember(m) && (
+        m.roleKey == 'ADMIN' ||
+        (col in ['system_metadata', 'system_config', 'app_updates', 'config'] && false) ||
+        (col == 'deleted_users' && m.roleKey == 'MANAGER' &&
+          (!('userCode' in resource.data) || !(resource.data.userCode in ['USR-ADMIN', 'USR-HQ-001'])) &&
+          (!('username' in resource.data) || !(resource.data.username is string) || resource.data.username.lower() != 'admin') &&
+          ('userCode' in resource.data) && ('userCode' in d) && d.userCode == resource.data.userCode) ||
+        (col == 'deleted_records' && m.roleKey == 'MANAGER') ||
+        (col == 'journal_entries' && m.roleKey == 'ACCOUNTANT') ||
+        (col in ['inventory_movements', 'accounting_accounts'] && m.roleKey in ['MANAGER', 'ACCOUNTANT']) ||
+        (col == 'cashboxes' &&
+          m.roleKey in ['MANAGER', 'ACCOUNTANT', 'DEPUTY_ACCOUNTANT'] &&
+          (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
+          (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch))) ||
+        (col in ['movements', 'transfers', 'invoice_payments', 'daily_closings', 'seqaofa_entries'] &&
+          isTreasuryAuthorized(m) &&
+          (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
+          (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch))) ||
+        (col in ['financial_budgets', 'employee_rewards'] &&
+          m.roleKey in ['MANAGER', 'ACCOUNTANT'] &&
+          (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
+          (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch))) ||
+        (col == 'daily_checklists' &&
+          (m.roleKey == 'MANAGER' || (
+            isTaskOrChecklistActor(m, resource.data) &&
+            d.diff(resource.data).affectedKeys().hasOnly(['completed', 'completedAt', 'note', 'updatedAt', 'serverUpdatedAt', 'serverUpdatedBy'])
+          )) &&
+          (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
+          (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch))) ||
+        (col == 'employee_tasks' &&
+          (m.roleKey == 'MANAGER' || (
+            isTaskOrChecklistActor(m, resource.data) &&
+            d.diff(resource.data).affectedKeys().hasOnly(['status', 'completionPercent', 'achievedValue', 'hasDeviation', 'notes', 'updatedAt', 'serverUpdatedAt', 'serverUpdatedBy'])
+          )) &&
+          (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
+          (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch))) ||
+        (!(col in ['system_metadata', 'system_config', 'app_updates', 'config', 'deleted_records', 'deleted_users', 'journal_entries', 'inventory_movements', 'accounting_accounts', 'cashboxes', 'movements', 'transfers', 'invoice_payments', 'daily_closings', 'seqaofa_entries', 'financial_budgets', 'employee_rewards', 'daily_checklists', 'employee_tasks']) &&
+          (m.roleKey in ['MANAGER', 'ACCOUNTANT', 'DEPUTY_ACCOUNTANT'] || !(col in ['warehouses', 'products', 'packaging_rules'])) &&
+          (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
+          (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch)))
+      );
+    }
+
+    function canDeleteErpCollectionForMember(m, col) {
+      return isActiveMember(m) && (
+        m.roleKey == 'ADMIN' ||
+        (!(col in ['system_metadata', 'system_config', 'app_updates', 'config', 'deleted_records', 'deleted_users', 'cashboxes', 'warehouses', 'accounting_accounts', 'invoices', 'movements', 'transfers', 'invoice_payments', 'seqaofa_entries', 'financial_budgets', 'employee_rewards']) &&
+          m.roleKey == 'MANAGER' &&
+          (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch)))
+      );
+    }
+
     function canReadErpCollection(clusterCode, col) {
-      let m = resolveMember(clusterCode);
-      return isNonAnonymousAuth() && ('active' in m) && m.active == true && ('roleKey' in m) &&
-        m.roleKey in ['ADMIN', 'MANAGER', 'ACCOUNTANT', 'DEPUTY_ACCOUNTANT', 'EMPLOYEE'] && (
-          isMemberAdmin(m) ||
-          (col in ['system_config', 'system_metadata', 'config']) ||
-          (!(col in ['system_config', 'system_metadata', 'config']) && (
-            !('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch)
-          ))
-        );
+      return isNonAnonymousAuth() && canReadErpCollectionForMember(resolveMember(clusterCode), col);
     }
 
     function canCreateErpCollection(clusterCode, col) {
-      let m = resolveMember(clusterCode);
-      let d = request.resource.data;
-      return isNonAnonymousAuth() && ('active' in m) && m.active == true && ('roleKey' in m) &&
-        m.roleKey in ['ADMIN', 'MANAGER', 'ACCOUNTANT', 'DEPUTY_ACCOUNTANT', 'EMPLOYEE'] && (
-          isMemberAdmin(m) ||
-          (col in ['system_metadata', 'system_config', 'app_updates', 'config'] && false) ||
-          (col in ['deleted_records', 'permission_audit_logs'] && isMemberManager(m)) ||
-          (col == 'deleted_users' && isMemberManager(m) &&
-            (!('userCode' in d) || !(d.userCode in ['USR-ADMIN', 'USR-HQ-001'])) &&
-            (!('username' in d) || !(d.username is string) || d.username.lower() != 'admin')) ||
-          (col == 'accounting_accounts' && (isMemberManager(m) || isMemberAccountant(m))) ||
-          (col in ['journal_entries', 'journal_lines'] && (isMemberManager(m) || isMemberAccountant(m) || isMemberDeputyAccountant(m))) ||
-          (col == 'cashboxes' &&
-            (isMemberManager(m) || isMemberAccountant(m) || isMemberDeputyAccountant(m)) &&
-            (!('branch' in d) || canMemberAccessBranch(m, d.branch))) ||
-          (col in ['movements', 'transfers', 'daily_closings', 'seqaofa_entries'] &&
-            (isMemberManager(m) || isMemberAccountant(m) || isMemberDeputyAccountant(m) || hasTreasuryPermissionGrant(m)) &&
-            (!('branch' in d) || canMemberAccessBranch(m, d.branch))) ||
-          (col in ['financial_budgets', 'employee_rewards'] &&
-            (isMemberManager(m) || isMemberAccountant(m)) &&
-            (!('branch' in d) || canMemberAccessBranch(m, d.branch))) ||
-          (col == 'employee_tasks' &&
-            (isMemberManager(m) || isMemberAccountant(m) || isMemberDeputyAccountant(m) || isSelfOrUnassignedTaskCreate(m, d)) &&
-            (!('branch' in d) || canMemberAccessBranch(m, d.branch))) ||
-          (!(col in ['system_metadata', 'system_config', 'app_updates', 'config', 'deleted_records', 'deleted_users', 'permission_audit_logs', 'accounting_accounts', 'journal_entries', 'journal_lines', 'cashboxes', 'movements', 'transfers', 'daily_closings', 'seqaofa_entries', 'financial_budgets', 'employee_rewards', 'employee_tasks']) &&
-            (!('branch' in d) || canMemberAccessBranch(m, d.branch)))
-        );
+      return isNonAnonymousAuth() && canCreateErpCollectionForMember(resolveMember(clusterCode), col);
     }
 
     function canUpdateErpCollection(clusterCode, col) {
-      let m = resolveMember(clusterCode);
-      let d = request.resource.data;
-      return isNonAnonymousAuth() && ('active' in m) && m.active == true && ('roleKey' in m) &&
-        m.roleKey in ['ADMIN', 'MANAGER', 'ACCOUNTANT', 'DEPUTY_ACCOUNTANT', 'EMPLOYEE'] && (
-          isMemberAdmin(m) ||
-          (col in ['system_metadata', 'system_config', 'app_updates', 'config'] && false) ||
-          (col == 'deleted_users' && isMemberManager(m) &&
-            (!('userCode' in resource.data) || !(resource.data.userCode in ['USR-ADMIN', 'USR-HQ-001'])) &&
-            (!('username' in resource.data) || !(resource.data.username is string) || resource.data.username.lower() != 'admin') &&
-            ('userCode' in resource.data) && ('userCode' in d) && d.userCode == resource.data.userCode) ||
-          (col == 'deleted_records' && isMemberManager(m)) ||
-          (col == 'journal_entries' && isMemberAccountant(m)) ||
-          (col == 'inventory_movements' && (isMemberManager(m) || isMemberAccountant(m))) ||
-          (col == 'accounting_accounts' && (isMemberManager(m) || isMemberAccountant(m))) ||
-          (col == 'cashboxes' &&
-            (isMemberManager(m) || isMemberAccountant(m) || isMemberDeputyAccountant(m)) &&
-            (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
-            (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch))) ||
-          (col in ['movements', 'transfers', 'invoice_payments', 'daily_closings', 'seqaofa_entries'] &&
-            (isMemberManager(m) || isMemberAccountant(m) || isMemberDeputyAccountant(m) || hasTreasuryPermissionGrant(m)) &&
-            (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
-            (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch))) ||
-          (col in ['financial_budgets', 'employee_rewards'] &&
-            (isMemberManager(m) || isMemberAccountant(m)) &&
-            (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
-            (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch))) ||
-          (col == 'daily_checklists' &&
-            (isMemberManager(m) || (
-              isTaskOrChecklistActor(m, resource.data) &&
-              d.diff(resource.data).affectedKeys().hasOnly(['completed', 'completedAt', 'note', 'updatedAt', 'serverUpdatedAt', 'serverUpdatedBy'])
-            )) &&
-            (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
-            (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch))) ||
-          (col == 'employee_tasks' &&
-            (isMemberManager(m) || (
-              isTaskOrChecklistActor(m, resource.data) &&
-              d.diff(resource.data).affectedKeys().hasOnly(['status', 'completionPercent', 'achievedValue', 'hasDeviation', 'notes', 'updatedAt', 'serverUpdatedAt', 'serverUpdatedBy'])
-            )) &&
-            (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
-            (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch))) ||
-          (!(col in ['system_metadata', 'system_config', 'app_updates', 'config', 'deleted_records', 'deleted_users', 'journal_entries', 'inventory_movements', 'accounting_accounts', 'cashboxes', 'movements', 'transfers', 'invoice_payments', 'daily_closings', 'seqaofa_entries', 'financial_budgets', 'employee_rewards', 'daily_checklists', 'employee_tasks']) &&
-            (isMemberManager(m) || isMemberAccountant(m) || isMemberDeputyAccountant(m) || !(col in ['warehouses', 'products', 'packaging_rules'])) &&
-            (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
-            (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch)))
-        );
+      return isNonAnonymousAuth() && canUpdateErpCollectionForMember(resolveMember(clusterCode), col);
     }
 
     function canDeleteErpCollection(clusterCode, col) {
-      let m = resolveMember(clusterCode);
-      return isNonAnonymousAuth() && ('active' in m) && m.active == true && ('roleKey' in m) &&
-        m.roleKey in ['ADMIN', 'MANAGER', 'ACCOUNTANT', 'DEPUTY_ACCOUNTANT', 'EMPLOYEE'] && (
-          isMemberAdmin(m) ||
-          (!(col in ['system_metadata', 'system_config', 'app_updates', 'config', 'deleted_records', 'deleted_users', 'cashboxes', 'warehouses', 'accounting_accounts', 'invoices', 'movements', 'transfers', 'invoice_payments', 'seqaofa_entries', 'financial_budgets', 'employee_rewards']) &&
-            isMemberManager(m) &&
-            (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch)))
-        );
+      return isNonAnonymousAuth() && canDeleteErpCollectionForMember(resolveMember(clusterCode), col);
     }
 
     // 8. Hardened ERP Central Clusters Rules (/erp_clusters/{clusterCode})
     match /erp_clusters/{clusterCode} {
-      allow get, list: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isActiveClusterMember(clusterCode);
-      allow create: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isReasonablePayload() &&
-        (isClusterAdmin(clusterCode) || !exists(ownerLockPath(clusterCode)));
-      allow update: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isReasonablePayload() && isClusterAdmin(clusterCode);
+      allow get, list: if isNonAnonymousAuth() && isValidCluster(clusterCode) && isActiveClusterMember(clusterCode);
+      allow create: if isNonAnonymousAuth() && isValidCluster(clusterCode) && isReasonablePayload() &&
+        (!exists(ownerLockPath(clusterCode)) || isClusterAdmin(clusterCode));
+      allow update: if isNonAnonymousAuth() && isValidCluster(clusterCode) && isReasonablePayload() && isClusterAdmin(clusterCode);
       allow delete: if isNonAnonymousAuth() && isValidId(clusterCode) && isClusterAdmin(clusterCode);
     }
 
@@ -994,72 +1077,91 @@ service cloud.firestore {
         ('roleKey' in d) && isValidRoleKey(d.roleKey) &&
         ('active' in d) && (d.active is bool) &&
         (!('uid' in d) || (d.uid is string && d.uid == memberUid)) &&
-        (!('userCode' in d) || isNullableOptionalString(d.userCode, 128)) &&
-        (!('username' in d) || isNullableOptionalString(d.username, 120)) &&
-        (!('fullName' in d) || isNullableOptionalString(d.fullName, 160)) &&
-        (!('email' in d) || isNullableOptionalString(d.email, 160)) &&
-        (!('emailKey' in d) || isNullableOptionalString(d.emailKey, 128)) &&
-        (!('branch' in d) || isNullableOptionalString(d.branch, 120)) &&
-        (!('permissions' in d) || isNullableOptionalString(d.permissions, 2000)) &&
-        (!('deviceId' in d) || isNullableOptionalString(d.deviceId, 160));
+        optStr(d, 'userCode', 128) &&
+        optStr(d, 'username', 120) &&
+        optStr(d, 'fullName', 160) &&
+        optStr(d, 'email', 160) &&
+        optStr(d, 'emailKey', 128) &&
+        optStr(d, 'branch', 120) &&
+        optStr(d, 'permissions', 2000) &&
+        optStr(d, 'deviceId', 160);
+    }
+
+    function canSelfCreateClusterMember(clusterCode, memberUid) {
+      let d = request.resource.data;
+      return request.auth.uid == memberUid &&
+        ('uid' in d) && d.uid == request.auth.uid && (
+          (d.roleKey == 'ADMIN' && d.active == true && (
+            !exists(ownerLockPath(clusterCode)) ||
+            isOwnerLockHolder(clusterCode) ||
+            isBootstrapAdminEmail()
+          )) ||
+          canSelfClaimFromEmailDirectory(clusterCode)
+        );
+    }
+
+    function canAdminOrMgrCreateClusterMember(clusterCode, memberUid) {
+      let m = resolveMember(clusterCode);
+      let d = request.resource.data;
+      return isActiveMember(m) && (
+        m.roleKey == 'ADMIN' ||
+        (m.roleKey == 'MANAGER' &&
+          request.auth.uid != memberUid &&
+          d.roleKey in ['ACCOUNTANT', 'DEPUTY_ACCOUNTANT', 'EMPLOYEE'] &&
+          !hasForbiddenAdminPermissions(d) &&
+          (!('branch' in d) || canMemberAccessBranch(m, d.branch)))
+      );
+    }
+
+    function canUpdateClusterMemberDoc(clusterCode, memberUid) {
+      let m = resolveMember(clusterCode);
+      let d = request.resource.data;
+      return isActiveMember(m) && (
+        (m.roleKey == 'ADMIN' && request.auth.uid != memberUid) ||
+        (m.roleKey == 'MANAGER' &&
+          request.auth.uid != memberUid &&
+          ('roleKey' in resource.data) && !(resource.data.roleKey in ['ADMIN', 'MANAGER']) &&
+          d.roleKey in ['ACCOUNTANT', 'DEPUTY_ACCOUNTANT', 'EMPLOYEE'] &&
+          !hasForbiddenAdminPermissions(d) &&
+          (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch)) &&
+          (!('branch' in d) || canMemberAccessBranch(m, d.branch)))
+      );
+    }
+
+    function canGetOrListClusterMembersAdminMgr(clusterCode) {
+      let m = resolveMember(clusterCode);
+      return isActiveMember(m) && m.roleKey in ['ADMIN', 'MANAGER'];
+    }
+
+    function canDeleteClusterMemberDoc(clusterCode) {
+      let m = resolveMember(clusterCode);
+      return isActiveMember(m) && (
+        m.roleKey == 'ADMIN' ||
+        (m.roleKey == 'MANAGER' && resource != null && ('roleKey' in resource.data) && !(resource.data.roleKey in ['ADMIN', 'MANAGER']))
+      );
     }
 
     match /erp_clusters/{clusterCode}/cluster_members/{memberUid} {
-      allow get: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(memberUid) && (
-        request.auth.uid == memberUid || isClusterAdmin(clusterCode) || isClusterManager(clusterCode)
+      allow get: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, memberUid) && (
+        request.auth.uid == memberUid || canGetOrListClusterMembersAdminMgr(clusterCode)
       );
-      allow list: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && (
-        isClusterAdmin(clusterCode) || isClusterManager(clusterCode)
-      );
-      allow create: if isNonAnonymousAuth() &&
-        isValidId(clusterCode) &&
-        clusterCode != 'PMP-ERP-V16-CLUSTER' &&
-        isValidId(memberUid) &&
+      allow list: if isNonAnonymousAuth() && isValidCluster(clusterCode) && canGetOrListClusterMembersAdminMgr(clusterCode);
+      allow create: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, memberUid) &&
         isValidClusterMemberWrite(memberUid) && (
-          isClusterAdmin(clusterCode) ||
-          (isClusterManager(clusterCode) &&
-            request.auth.uid != memberUid &&
-            request.resource.data.roleKey in ['ACCOUNTANT', 'DEPUTY_ACCOUNTANT', 'EMPLOYEE'] &&
-            !hasForbiddenAdminPermissions(request.resource.data) &&
-            (!('branch' in request.resource.data) || canMemberAccessBranch(resolveMember(clusterCode), request.resource.data.branch))) ||
-          (request.auth.uid == memberUid &&
-            ('uid' in request.resource.data) &&
-            request.resource.data.uid == request.auth.uid && (
-              (request.resource.data.roleKey == 'ADMIN' &&
-                request.resource.data.active == true && (
-                  !exists(ownerLockPath(clusterCode)) ||
-                  isOwnerLockHolder(clusterCode) ||
-                  isBootstrapAdminEmail()
-                )) ||
-              (isBootstrapAdminEmail() &&
-                request.resource.data.roleKey == 'ADMIN' &&
-                request.resource.data.active == true) ||
-              canSelfClaimFromEmailDirectory(clusterCode)
-            ))
+          canSelfCreateClusterMember(clusterCode, memberUid) ||
+          canAdminOrMgrCreateClusterMember(clusterCode, memberUid)
         );
-      allow update: if isNonAnonymousAuth() &&
-        isValidId(clusterCode) &&
-        clusterCode != 'PMP-ERP-V16-CLUSTER' &&
-        isValidId(memberUid) &&
+      allow update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, memberUid) &&
         isValidClusterMemberWrite(memberUid) &&
         (!('uid' in resource.data) || !('uid' in request.resource.data) || request.resource.data.uid == resource.data.uid) && (
           (request.auth.uid == memberUid && (
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastSeenAt', 'updatedAt', 'deviceId', 'serverUpdatedAt']) ||
             (isBootstrapAdminEmail() && request.resource.data.roleKey == 'ADMIN' && request.resource.data.active == true)
           )) ||
-          (isClusterAdmin(clusterCode) && request.auth.uid != memberUid) ||
-          (isClusterManager(clusterCode) &&
-            request.auth.uid != memberUid &&
-            ('roleKey' in resource.data) && !(resource.data.roleKey in ['ADMIN', 'MANAGER']) &&
-            request.resource.data.roleKey in ['ACCOUNTANT', 'DEPUTY_ACCOUNTANT', 'EMPLOYEE'] &&
-            !hasForbiddenAdminPermissions(request.resource.data) &&
-            (!('branch' in resource.data) || canMemberAccessBranch(resolveMember(clusterCode), resource.data.branch)) &&
-            (!('branch' in request.resource.data) || canMemberAccessBranch(resolveMember(clusterCode), request.resource.data.branch)))
+          canUpdateClusterMemberDoc(clusterCode, memberUid)
         );
-      allow delete: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(memberUid) && request.auth.uid != memberUid && (
-        isClusterAdmin(clusterCode) ||
-        (isClusterManager(clusterCode) && ('roleKey' in resource.data) && !(resource.data.roleKey in ['ADMIN', 'MANAGER']))
-      );
+      allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, memberUid) && request.auth.uid != memberUid &&
+        canDeleteClusterMemberDoc(clusterCode);
     }
 
     // 8b. Pre-provisioned Email Directory (/email_directory/{emailKey})
@@ -1069,91 +1171,93 @@ service cloud.firestore {
         ('roleKey' in d) && isValidRoleKey(d.roleKey) &&
         ('email' in d) && isNonEmptyString(d.email, 160) &&
         (!('active' in d) || d.active is bool) &&
-        (!('userCode' in d) || isNullableOptionalString(d.userCode, 128)) &&
-        (!('username' in d) || isNullableOptionalString(d.username, 120)) &&
-        (!('branch' in d) || isNullableOptionalString(d.branch, 120)) &&
-        (!('permissions' in d) || isNullableOptionalString(d.permissions, 2000));
+        optStr(d, 'userCode', 128) &&
+        optStr(d, 'username', 120) &&
+        optStr(d, 'branch', 120) &&
+        optStr(d, 'permissions', 2000);
+    }
+
+    function canWriteEmailDirectory(clusterCode) {
+      let m = resolveMember(clusterCode);
+      let d = request.resource.data;
+      return isActiveMember(m) && (
+        m.roleKey == 'ADMIN' ||
+        (m.roleKey == 'MANAGER' &&
+          d.roleKey in ['ACCOUNTANT', 'DEPUTY_ACCOUNTANT', 'EMPLOYEE'] &&
+          !hasForbiddenAdminPermissions(d) &&
+          (!('email' in request.auth.token) || request.auth.token.email == null || !(request.auth.token.email is string) ||
+            d.email.lower() != request.auth.token.email.lower()) &&
+          (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
+          (resource == null || (
+            ('roleKey' in resource.data) && !(resource.data.roleKey in ['ADMIN', 'MANAGER']) &&
+            (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch))
+          )))
+      );
     }
 
     match /erp_clusters/{clusterCode}/email_directory/{emailKey} {
-      allow get: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(emailKey) && (
-        isClusterAdmin(clusterCode) ||
-        isClusterManager(clusterCode) ||
+      allow get: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, emailKey) && (
         (resource != null && hasVerifiedEmail() && ('email' in resource.data) &&
-          (resource.data.email is string) && resource.data.email.lower() == request.auth.token.email.lower())
+          (resource.data.email is string) && resource.data.email.lower() == request.auth.token.email.lower()) ||
+        canGetOrListClusterMembersAdminMgr(clusterCode)
       );
-      allow list: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && (
-        isClusterAdmin(clusterCode) || isClusterManager(clusterCode)
-      );
-      allow create, update: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(emailKey) &&
-        isValidEmailDirectoryWrite() && (
-          isClusterAdmin(clusterCode) ||
-          (isClusterManager(clusterCode) &&
-            request.resource.data.roleKey in ['ACCOUNTANT', 'DEPUTY_ACCOUNTANT', 'EMPLOYEE'] &&
-            !hasForbiddenAdminPermissions(request.resource.data) &&
-            (!('email' in request.auth.token) || request.auth.token.email == null || !(request.auth.token.email is string) ||
-              request.resource.data.email.lower() != request.auth.token.email.lower()) &&
-            (!('branch' in request.resource.data) || canMemberAccessBranch(resolveMember(clusterCode), request.resource.data.branch)) &&
-            (resource == null || (
-              !(resource.data.roleKey in ['ADMIN', 'MANAGER']) &&
-              (!('branch' in resource.data) || canMemberAccessBranch(resolveMember(clusterCode), resource.data.branch))
-            )))
-        );
-      allow delete: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(emailKey) && (
-        isClusterAdmin(clusterCode) ||
-        (isClusterManager(clusterCode) && ('roleKey' in resource.data) && !(resource.data.roleKey in ['ADMIN', 'MANAGER']))
-      );
+      allow list: if isNonAnonymousAuth() && isValidCluster(clusterCode) && canGetOrListClusterMembersAdminMgr(clusterCode);
+      allow create, update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, emailKey) &&
+        isValidEmailDirectoryWrite() && canWriteEmailDirectory(clusterCode);
+      allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, emailKey) &&
+        canDeleteClusterMemberDoc(clusterCode);
     }
 
     // 8c. Immutable Cluster Owner Bootstrap Lock (/system_metadata/cluster_owner)
     match /erp_clusters/{clusterCode}/system_metadata/cluster_owner {
-      allow get: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER';
-      allow list: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isClusterAdmin(clusterCode);
-      allow create: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' &&
+      allow get: if isNonAnonymousAuth() && isValidCluster(clusterCode);
+      allow list: if isNonAnonymousAuth() && isValidCluster(clusterCode) && isClusterAdmin(clusterCode);
+      allow create: if isNonAnonymousAuth() && isValidCluster(clusterCode) &&
         isReasonablePayload() && (
           !exists(ownerLockPath(clusterCode)) ||
           isBootstrapAdminEmail()
         ) &&
         ('ownerUid' in request.resource.data) &&
         request.resource.data.ownerUid == request.auth.uid &&
-        (!('userCode' in request.resource.data) || isNullableOptionalString(request.resource.data.userCode, 128));
-      allow update: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' &&
+        optStr(request.resource.data, 'userCode', 128);
+      allow update: if isNonAnonymousAuth() && isValidCluster(clusterCode) &&
         isReasonablePayload() &&
         isBootstrapAdminEmail() &&
         ('ownerUid' in request.resource.data) &&
         request.resource.data.ownerUid == request.auth.uid &&
-        (!('userCode' in request.resource.data) || isNullableOptionalString(request.resource.data.userCode, 128));
+        optStr(request.resource.data, 'userCode', 128);
       allow delete: if false;
     }
 
     // 8d. User Accounts, Pending Requests, and Idempotency Requests (Dedicated Low-Expression Rules)
     function canGetUserAccount(clusterCode) {
       let m = resolveMember(clusterCode);
-      return isNonAnonymousAuth() && (
-        isMemberAdmin(m) ||
+      return isMemberAdmin(m) ||
         isMemberManager(m) ||
         (resource != null && (
           (('linkedUid' in resource.data) && resource.data.linkedUid == request.auth.uid) ||
           (('remoteServerId' in resource.data) && resource.data.remoteServerId == request.auth.uid) ||
           (hasVerifiedEmail() && ('phoneOrEmail' in resource.data) && (resource.data.phoneOrEmail is string) &&
             resource.data.phoneOrEmail.lower() == request.auth.token.email.lower()) ||
-          (('active' in m) && m.active == true && ('roleKey' in m) && isValidRoleKey(m.roleKey) &&
+          (isActiveMember(m) &&
             ('userCode' in m) && (m.userCode is string) && m.userCode != '' &&
             ('userCode' in resource.data) && resource.data.userCode == m.userCode)
-        ))
-      );
+        ));
     }
 
-    function functionCreateUserByManager(clusterCode) {
+    function canCreateUserAccount(clusterCode) {
       let m = resolveMember(clusterCode);
       let d = request.resource.data;
-      return isNonAnonymousAuth() && isMemberManager(m) &&
-        (!('userCode' in d) || !(d.userCode in ['USR-ADMIN', 'USR-HQ-001'])) &&
-        (!('username' in d) || !(d.username is string) || d.username.lower() != 'admin') &&
-        ('role' in d) && !isPrivilegedArabicOrEnRole(d.role) &&
-        !hasForbiddenAdminPermissions(d) &&
-        (isGlobalBranchValue(m.branch) || ('branch' in d)) &&
-        (!('branch' in d) || canMemberAccessBranch(m, d.branch));
+      return isActiveMember(m) && (
+        m.roleKey == 'ADMIN' ||
+        (m.roleKey == 'MANAGER' &&
+          (!('userCode' in d) || !(d.userCode in ['USR-ADMIN', 'USR-HQ-001'])) &&
+          (!('username' in d) || !(d.username is string) || d.username.lower() != 'admin') &&
+          ('role' in d) && !isPrivilegedArabicOrEnRole(d.role) &&
+          !hasForbiddenAdminPermissions(d) &&
+          (isGlobalBranchValue(m.branch) || ('branch' in d)) &&
+          (!('branch' in d) || canMemberAccessBranch(m, d.branch)))
+      );
     }
 
     function functionUpdateUserAccount(clusterCode) {
@@ -1164,11 +1268,11 @@ service cloud.firestore {
         (('remoteServerId' in resource.data) && resource.data.remoteServerId == request.auth.uid) ||
         (('userCode' in m) && (m.userCode is string) && m.userCode != '' && ('userCode' in resource.data) && resource.data.userCode == m.userCode)
       );
-      return isNonAnonymousAuth() && ('active' in m) && m.active == true && ('roleKey' in m) && (
-        (isMemberAdmin(m) && (!isSelf || (('active' in d) && d.active == true))) ||
+      return isActiveMember(m) && (
+        (m.roleKey == 'ADMIN' && (!isSelf || (('active' in d) && d.active == true))) ||
         (isSelf && m.roleKey in ['MANAGER', 'ACCOUNTANT', 'DEPUTY_ACCOUNTANT', 'EMPLOYEE'] &&
           d.diff(resource.data).affectedKeys().hasOnly(['fullName', 'phoneOrEmail', 'pinOrPassword', 'serverSyncToken', 'lastLoginAt', 'deviceId', 'updatedAt', 'serverUpdatedAt'])) ||
-        (isMemberManager(m) && !isSelf &&
+        (m.roleKey == 'MANAGER' && !isSelf &&
           (!('userCode' in resource.data) || !(resource.data.userCode in ['USR-ADMIN', 'USR-HQ-001'])) &&
           (!('username' in resource.data) || !(resource.data.username is string) || resource.data.username.lower() != 'admin') &&
           (!('userCode' in d) || !(d.userCode in ['USR-ADMIN', 'USR-HQ-001'])) &&
@@ -1181,49 +1285,44 @@ service cloud.firestore {
       );
     }
 
-    match /erp_clusters/{clusterCode}/user_accounts/{docId} {
-      allow get: if isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && canGetUserAccount(clusterCode);
-      allow list: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && (
-        isClusterAdmin(clusterCode) || isClusterManager(clusterCode)
+    function canDeleteUserAccount(clusterCode) {
+      let m = resolveMember(clusterCode);
+      return isActiveMember(m) && (
+        m.roleKey == 'ADMIN' ||
+        (m.roleKey == 'MANAGER' &&
+          (!('role' in resource.data) || !isPrivilegedArabicOrEnRole(resource.data.role)) &&
+          (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch)))
       );
-      allow create: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(docId) &&
-        isValidErpDocWrite('user_accounts') && (
-          isClusterAdmin(clusterCode) ||
-          functionCreateUserByManager(clusterCode)
-        );
-      allow update: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(docId) &&
-        isValidErpDocWrite('user_accounts') &&
-        functionUpdateUserAccount(clusterCode);
-      allow delete: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(docId) &&
+    }
+
+    match /erp_clusters/{clusterCode}/user_accounts/{docId} {
+      allow get: if isNonAnonymousAuth() && isValidCluster(clusterCode) && canGetUserAccount(clusterCode);
+      allow list: if isNonAnonymousAuth() && isValidCluster(clusterCode) && canGetOrListClusterMembersAdminMgr(clusterCode);
+      allow create: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidUserAccountDoc(request.resource.data) && canCreateUserAccount(clusterCode);
+      allow update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidUserAccountDoc(request.resource.data) && functionUpdateUserAccount(clusterCode);
+      allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
         resource != null &&
         (!('userCode' in resource.data) || !(resource.data.userCode in ['USR-ADMIN', 'USR-HQ-001'])) &&
         (!('username' in resource.data) || !(resource.data.username is string) || resource.data.username.lower() != 'admin') &&
         (!('linkedUid' in resource.data) || resource.data.linkedUid != request.auth.uid) &&
-        (!('remoteServerId' in resource.data) || resource.data.remoteServerId != request.auth.uid) && (
-          isClusterAdmin(clusterCode) ||
-          (isClusterManager(clusterCode) &&
-            (!('role' in resource.data) || !isPrivilegedArabicOrEnRole(resource.data.role)) &&
-            (!('branch' in resource.data) || canMemberAccessBranch(resolveMember(clusterCode), resource.data.branch)))
-        );
+        (!('remoteServerId' in resource.data) || resource.data.remoteServerId != request.auth.uid) &&
+        canDeleteUserAccount(clusterCode);
     }
 
     match /erp_clusters/{clusterCode}/pending_requests/{docId} {
-      allow get: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && (
-        isClusterAdmin(clusterCode) ||
-        isClusterManager(clusterCode) ||
+      allow get: if isNonAnonymousAuth() && isValidCluster(clusterCode) && (
         (resource != null && (
           (('linkedUid' in resource.data) && resource.data.linkedUid == request.auth.uid) ||
           (hasVerifiedEmail() && ('phoneOrEmail' in resource.data) && (resource.data.phoneOrEmail is string) &&
             resource.data.phoneOrEmail.lower() == request.auth.token.email.lower())
-        ))
+        )) ||
+        canGetOrListClusterMembersAdminMgr(clusterCode)
       );
-      allow list: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && (
-        isClusterAdmin(clusterCode) || isClusterManager(clusterCode)
-      );
-      allow create: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(docId) &&
-        isValidErpDocWrite('user_accounts') && (
-          isClusterAdmin(clusterCode) ||
-          isClusterManager(clusterCode) ||
+      allow list: if isNonAnonymousAuth() && isValidCluster(clusterCode) && canGetOrListClusterMembersAdminMgr(clusterCode);
+      allow create: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidUserAccountDoc(request.resource.data) && (
           (('syncStatus' in request.resource.data) &&
             request.resource.data.syncStatus == 'PENDING_MANAGER_APPROVAL' &&
             ('active' in request.resource.data) &&
@@ -1234,11 +1333,11 @@ service cloud.firestore {
               (('linkedUid' in request.resource.data) && request.resource.data.linkedUid == request.auth.uid) ||
               (hasVerifiedEmail() && ('phoneOrEmail' in request.resource.data) && (request.resource.data.phoneOrEmail is string) &&
                 request.resource.data.phoneOrEmail.lower() == request.auth.token.email.lower())
-            ))
+            )) ||
+          canGetOrListClusterMembersAdminMgr(clusterCode)
         );
-      allow update, delete: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(docId) && (
-        isClusterAdmin(clusterCode) || isClusterManager(clusterCode)
-      );
+      allow update, delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        canGetOrListClusterMembersAdminMgr(clusterCode);
     }
 
     match /erp_clusters/{clusterCode}/idempotency_requests/{docId} {
@@ -1248,16 +1347,16 @@ service cloud.firestore {
           ('idempotencyKey' in d) && isNonEmptyString(d.idempotencyKey, 128) &&
           ('operationType' in d) && isNonEmptyString(d.operationType, 80) &&
           ('requestStatus' in d) && d.requestStatus in ['DRAFT', 'PROCESSING', 'PENDING_CONFIRMATION', 'COMPLETED', 'FAILED', 'CANCELLED'] &&
-          (!('userId' in d) || isNullableOptionalString(d.userId, 128)) &&
-          (!('documentReference' in d) || isNullableOptionalString(d.documentReference, 200)) &&
-          (!('payloadSummary' in d) || isNullableOptionalString(d.payloadSummary, 500)) &&
-          (!('platform' in d) || isNullableOptionalString(d.platform, 40)) &&
-          (!('resultReference' in d) || isNullableOptionalString(d.resultReference, 256)) &&
-          (!('errorDetails' in d) || isNullableOptionalString(d.errorDetails, 1000));
+          optStr(d, 'userId', 128) &&
+          optStr(d, 'documentReference', 200) &&
+          optStr(d, 'payloadSummary', 500) &&
+          optStr(d, 'platform', 40) &&
+          optStr(d, 'resultReference', 256) &&
+          optStr(d, 'errorDetails', 1000);
       }
-      allow get, list: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isActiveClusterMember(clusterCode);
-      allow create: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(docId) && isActiveClusterMember(clusterCode) && isValidIdemDoc();
-      allow update: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(docId) && isActiveClusterMember(clusterCode) && isValidIdemDoc() &&
+      allow get, list: if isNonAnonymousAuth() && isValidCluster(clusterCode) && isActiveClusterMember(clusterCode);
+      allow create: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && isActiveClusterMember(clusterCode) && isValidIdemDoc();
+      allow update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && isActiveClusterMember(clusterCode) && isValidIdemDoc() &&
         resource.data.requestStatus != 'COMPLETED' &&
         request.resource.data.idempotencyKey == resource.data.idempotencyKey &&
         request.resource.data.operationType == resource.data.operationType;
@@ -1275,129 +1374,345 @@ service cloud.firestore {
       ];
     }
 
+    function canWriteLabFormula(clusterCode) {
+      let m = resolveMember(clusterCode);
+      return (hasLabEdit(m) || hasLabApprove(m)) &&
+        (!isApprovingFormulaWrite(request.resource.data) || hasLabApprove(m));
+    }
+
+    function canUpdateLabFormulaVersion(clusterCode) {
+      let m = resolveMember(clusterCode);
+      return (hasLabEdit(m) || hasLabApprove(m)) &&
+        (!isApprovingFormulaWrite(request.resource.data) || hasLabApprove(m)) &&
+        (!('approvalStatus' in resource.data) || resource.data.approvalStatus != 'APPROVED' || hasLabApprove(m));
+    }
+
+    function canDeleteLabSecret(clusterCode) {
+      let m = resolveMember(clusterCode);
+      return isMemberAdmin(m) || (isMemberManager(m) && !isLabSecretDenied(m));
+    }
+
+    function canWriteLabSummary(clusterCode) {
+      let m = resolveMember(clusterCode);
+      return hasLabEdit(m) || hasLabApprove(m);
+    }
+
+    function canWriteLabExperiment(clusterCode) {
+      let m = resolveMember(clusterCode);
+      let d = request.resource.data;
+      return (hasLabEdit(m) || hasQcGate(m)) &&
+        (!('decision' in d) || !(d.decision in ['APPROVED', 'REJECTED', 'RETEST']) || hasQcGate(m)) &&
+        (!('status' in d) || !(d.status in ['PASSED', 'FAILED', 'RETEST_REQUIRED']) || hasQcGate(m));
+    }
+
     match /erp_clusters/{clusterCode}/lab_formulations/{docId} {
-      allow read: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' &&
-        hasLabSecretRead(resolveMember(clusterCode));
-      allow create, update: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(docId) && isReasonablePayload() &&
-        (hasLabEdit(resolveMember(clusterCode)) || hasLabApprove(resolveMember(clusterCode))) &&
-        (!isApprovingFormulaWrite(request.resource.data) || hasLabApprove(resolveMember(clusterCode)));
-      allow delete: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(docId) &&
-        (isClusterAdmin(clusterCode) || (isClusterManager(clusterCode) && !isLabSecretDenied(resolveMember(clusterCode))));
+      allow read: if isNonAnonymousAuth() && isValidCluster(clusterCode) && hasLabSecretRead(resolveMember(clusterCode));
+      allow create, update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && isReasonablePayload() &&
+        canWriteLabFormula(clusterCode);
+      allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && canDeleteLabSecret(clusterCode);
     }
 
     match /erp_clusters/{clusterCode}/formulations/{docId} {
-      allow read: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' &&
-        hasLabSecretRead(resolveMember(clusterCode));
-      allow create, update: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(docId) && isReasonablePayload() &&
-        (hasLabEdit(resolveMember(clusterCode)) || hasLabApprove(resolveMember(clusterCode))) &&
-        (!isApprovingFormulaWrite(request.resource.data) || hasLabApprove(resolveMember(clusterCode)));
-      allow delete: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(docId) &&
-        (isClusterAdmin(clusterCode) || (isClusterManager(clusterCode) && !isLabSecretDenied(resolveMember(clusterCode))));
+      allow read: if isNonAnonymousAuth() && isValidCluster(clusterCode) && hasLabSecretRead(resolveMember(clusterCode));
+      allow create, update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && isReasonablePayload() &&
+        canWriteLabFormula(clusterCode);
+      allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && canDeleteLabSecret(clusterCode);
     }
 
     match /erp_clusters/{clusterCode}/lab_formula_versions/{docId} {
-      allow read: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' &&
-        hasLabSecretRead(resolveMember(clusterCode));
-      allow create: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(docId) && isReasonablePayload() &&
-        (hasLabEdit(resolveMember(clusterCode)) || hasLabApprove(resolveMember(clusterCode))) &&
-        (!isApprovingFormulaWrite(request.resource.data) || hasLabApprove(resolveMember(clusterCode)));
-      allow update: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(docId) && isReasonablePayload() &&
-        (hasLabEdit(resolveMember(clusterCode)) || hasLabApprove(resolveMember(clusterCode))) &&
-        (!isApprovingFormulaWrite(request.resource.data) || hasLabApprove(resolveMember(clusterCode))) &&
-        (!('approvalStatus' in resource.data) || resource.data.approvalStatus != 'APPROVED' || hasLabApprove(resolveMember(clusterCode)));
-      allow delete: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(docId) && isClusterAdmin(clusterCode);
+      allow read: if isNonAnonymousAuth() && isValidCluster(clusterCode) && hasLabSecretRead(resolveMember(clusterCode));
+      allow create: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && isReasonablePayload() &&
+        canWriteLabFormula(clusterCode);
+      allow update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && isReasonablePayload() &&
+        canUpdateLabFormulaVersion(clusterCode);
+      allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && isClusterAdmin(clusterCode);
     }
 
     match /erp_clusters/{clusterCode}/lab_formula_summaries/{docId} {
-      allow read: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isActiveClusterMember(clusterCode);
-      allow create, update: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(docId) && isReasonablePayload() &&
+      allow read: if isNonAnonymousAuth() && isValidCluster(clusterCode) && isActiveClusterMember(clusterCode);
+      allow create, update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && isReasonablePayload() &&
         !('ingredientsJson' in request.resource.data) && !('ingredients' in request.resource.data) &&
         !('confidentialCiphertext' in request.resource.data) && !('saltBase64' in request.resource.data) && !('ivBase64' in request.resource.data) &&
-        (hasLabEdit(resolveMember(clusterCode)) || hasLabApprove(resolveMember(clusterCode)));
-      allow delete: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(docId) && (isClusterAdmin(clusterCode) || isClusterManager(clusterCode));
+        canWriteLabSummary(clusterCode);
+      allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && canGetOrListClusterMembersAdminMgr(clusterCode);
     }
 
     match /erp_clusters/{clusterCode}/lab_experiments/{docId} {
-      allow read: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isActiveClusterMember(clusterCode);
-      allow create, update: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(docId) && isReasonablePayload() &&
+      allow read: if isNonAnonymousAuth() && isValidCluster(clusterCode) && isActiveClusterMember(clusterCode);
+      allow create, update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && isReasonablePayload() &&
         !('ingredientsJson' in request.resource.data) && !('confidentialCiphertext' in request.resource.data) &&
         !('saltBase64' in request.resource.data) && !('ivBase64' in request.resource.data) &&
-        (hasLabEdit(resolveMember(clusterCode)) || hasQcGate(resolveMember(clusterCode))) &&
-        (!('decision' in request.resource.data) || !(request.resource.data.decision in ['APPROVED', 'REJECTED', 'RETEST']) || hasQcGate(resolveMember(clusterCode))) &&
-        (!('status' in request.resource.data) || !(request.resource.data.status in ['PASSED', 'FAILED', 'RETEST_REQUIRED']) || hasQcGate(resolveMember(clusterCode)));
-      allow delete: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(docId) && (isClusterAdmin(clusterCode) || isClusterManager(clusterCode));
+        canWriteLabExperiment(clusterCode);
+      allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && canGetOrListClusterMembersAdminMgr(clusterCode);
     }
 
     match /erp_clusters/{clusterCode}/lab_excel_imports/{docId} {
-      allow read: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && hasLabSecretRead(resolveMember(clusterCode));
-      allow create, update: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(docId) && isReasonablePayload() &&
+      allow read: if isNonAnonymousAuth() && isValidCluster(clusterCode) && hasLabSecretRead(resolveMember(clusterCode));
+      allow create, update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && isReasonablePayload() &&
         hasLabEdit(resolveMember(clusterCode));
-      allow delete: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(docId) && (isClusterAdmin(clusterCode) || isClusterManager(clusterCode));
+      allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && canGetOrListClusterMembersAdminMgr(clusterCode);
     }
 
     match /erp_clusters/{clusterCode}/raw_material_price_history/{docId} {
-      allow read: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' &&
-        hasProcurementOrCostRead(resolveMember(clusterCode));
-      allow create, update: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(docId) && isReasonablePayload() &&
+      allow read: if isNonAnonymousAuth() && isValidCluster(clusterCode) && hasProcurementOrCostRead(resolveMember(clusterCode));
+      allow create, update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && isReasonablePayload() &&
         hasProcurementOrCostRead(resolveMember(clusterCode)) &&
-        (!('newPrice' in request.resource.data) || (request.resource.data.newPrice is number && request.resource.data.newPrice >= 0)) &&
-        (!('previousPrice' in request.resource.data) || (request.resource.data.previousPrice is number && request.resource.data.previousPrice >= 0));
-      allow delete: if isNonAnonymousAuth() && isValidId(clusterCode) && clusterCode != 'PMP-ERP-V16-CLUSTER' && isValidId(docId) && isClusterAdmin(clusterCode);
+        optNumGe0(request.resource.data, 'newPrice') &&
+        optNumGe0(request.resource.data, 'previousPrice');
+      allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && isClusterAdmin(clusterCode);
     }
 
-    // 8e. Operational ERP Collections inside Cluster
+    // 8e-fin. Dedicated Low-Expression Rules for Financial Ledger, Invoices, Budgets & Rewards
+    function canCreateTreasuryBranchDoc(clusterCode) {
+      let m = resolveMember(clusterCode);
+      return isActiveMember(m) && isTreasuryAuthorized(m) &&
+        (!('branch' in request.resource.data) || canMemberAccessBranch(m, request.resource.data.branch));
+    }
+
+    function canUpdateTreasuryBranchDoc(clusterCode) {
+      let m = resolveMember(clusterCode);
+      return isActiveMember(m) && isTreasuryAuthorized(m) &&
+        (!('branch' in request.resource.data) || canMemberAccessBranch(m, request.resource.data.branch)) &&
+        (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch));
+    }
+
+    function canWriteFinancialMgrAccBranchDoc(clusterCode, isUpdate) {
+      let m = resolveMember(clusterCode);
+      return isActiveMember(m) &&
+        m.roleKey in ['ADMIN', 'MANAGER', 'ACCOUNTANT'] &&
+        (!('branch' in request.resource.data) || canMemberAccessBranch(m, request.resource.data.branch)) &&
+        (!isUpdate || !('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch));
+    }
+
+    match /erp_clusters/{clusterCode}/invoices/{docId} {
+      allow get, list: if isNonAnonymousAuth() && isValidCluster(clusterCode) && canReadBranchDoc(clusterCode);
+      allow create: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidInvoiceDoc(request.resource.data) && canCreateBranchDoc(clusterCode);
+      allow update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidInvoiceSummaryUpdate() && isValidInvoiceDoc(request.resource.data) && canUpdateBranchDoc(clusterCode);
+      allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && isClusterAdmin(clusterCode);
+    }
+
+    match /erp_clusters/{clusterCode}/invoice_payments/{docId} {
+      allow get, list: if isNonAnonymousAuth() && isValidCluster(clusterCode) && canReadBranchDoc(clusterCode);
+      allow create: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidInvoicePaymentDoc(request.resource.data) && canCreateBranchDoc(clusterCode);
+      allow update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidFinancialLedgerReversal() && isValidInvoicePaymentDoc(request.resource.data) && canUpdateTreasuryBranchDoc(clusterCode);
+      allow delete: if false;
+    }
+
+    match /erp_clusters/{clusterCode}/movements/{docId} {
+      allow get, list: if isNonAnonymousAuth() && isValidCluster(clusterCode) && canReadBranchDoc(clusterCode);
+      allow create: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidMovementDoc(request.resource.data) && canCreateTreasuryBranchDoc(clusterCode);
+      allow update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidFinancialLedgerReversal() && isValidMovementDoc(request.resource.data) && canUpdateTreasuryBranchDoc(clusterCode);
+      allow delete: if false;
+    }
+
+    match /erp_clusters/{clusterCode}/transfers/{docId} {
+      allow get, list: if isNonAnonymousAuth() && isValidCluster(clusterCode) && canReadBranchDoc(clusterCode);
+      allow create: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidTransferDoc(request.resource.data) && canCreateTreasuryBranchDoc(clusterCode);
+      allow update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidFinancialLedgerReversal() && isValidTransferDoc(request.resource.data) && canUpdateTreasuryBranchDoc(clusterCode);
+      allow delete: if false;
+    }
+
+    match /erp_clusters/{clusterCode}/seqaofa_entries/{docId} {
+      allow get, list: if isNonAnonymousAuth() && isValidCluster(clusterCode) && canReadBranchDoc(clusterCode);
+      allow create: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidSeqaofaEntryDoc(request.resource.data) && canCreateTreasuryBranchDoc(clusterCode);
+      allow update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidSeqaofaEntryDoc(request.resource.data) && canUpdateTreasuryBranchDoc(clusterCode);
+      allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && isClusterAdmin(clusterCode);
+    }
+
+    match /erp_clusters/{clusterCode}/financial_budgets/{docId} {
+      allow get, list: if isNonAnonymousAuth() && isValidCluster(clusterCode) && canReadBranchDoc(clusterCode);
+      allow create: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidFinancialBudgetDoc(request.resource.data) && canWriteFinancialMgrAccBranchDoc(clusterCode, false);
+      allow update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidFinancialBudgetDoc(request.resource.data) && canWriteFinancialMgrAccBranchDoc(clusterCode, true);
+      allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && isClusterAdmin(clusterCode);
+    }
+
+    match /erp_clusters/{clusterCode}/employee_rewards/{docId} {
+      allow get, list: if isNonAnonymousAuth() && isValidCluster(clusterCode) && canReadBranchDoc(clusterCode);
+      allow create: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidEmployeeRewardDoc(request.resource.data) && canWriteFinancialMgrAccBranchDoc(clusterCode, false);
+      allow update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidEmployeeRewardDoc(request.resource.data) && canWriteFinancialMgrAccBranchDoc(clusterCode, true);
+      allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && isClusterAdmin(clusterCode);
+    }
+
+    // 8e-ops. Dedicated Low-Expression Rules for Factory, Logistics, Checklists, Tasks & Tombstones
+    function canUpdateDailyChecklist(clusterCode) {
+      let m = resolveMember(clusterCode);
+      let d = request.resource.data;
+      return isActiveMember(m) && (
+        m.roleKey in ['ADMIN', 'MANAGER'] || (
+          isTaskOrChecklistActor(m, resource.data) &&
+          d.diff(resource.data).affectedKeys().hasOnly(['completed', 'completedAt', 'note', 'updatedAt', 'serverUpdatedAt', 'serverUpdatedBy'])
+        )
+      ) && (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
+        (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch));
+    }
+
+    function canCreateEmployeeTask(clusterCode) {
+      let m = resolveMember(clusterCode);
+      let d = request.resource.data;
+      return isActiveMember(m) && (
+        m.roleKey in ['ADMIN', 'MANAGER', 'ACCOUNTANT', 'DEPUTY_ACCOUNTANT'] ||
+        isSelfOrUnassignedTaskCreate(m, d)
+      ) && (!('branch' in d) || canMemberAccessBranch(m, d.branch));
+    }
+
+    function canUpdateEmployeeTask(clusterCode) {
+      let m = resolveMember(clusterCode);
+      let d = request.resource.data;
+      return isActiveMember(m) && (
+        m.roleKey in ['ADMIN', 'MANAGER'] || (
+          isTaskOrChecklistActor(m, resource.data) &&
+          d.diff(resource.data).affectedKeys().hasOnly(['status', 'completionPercent', 'achievedValue', 'hasDeviation', 'notes', 'updatedAt', 'serverUpdatedAt', 'serverUpdatedBy'])
+        )
+      ) && (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
+        (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch));
+    }
+
+    function canCreateDeletedUser(clusterCode) {
+      let m = resolveMember(clusterCode);
+      let d = request.resource.data;
+      return isActiveMember(m) && (
+        m.roleKey == 'ADMIN' ||
+        (m.roleKey == 'MANAGER' &&
+          (!('userCode' in d) || !(d.userCode in ['USR-ADMIN', 'USR-HQ-001'])) &&
+          (!('username' in d) || !(d.username is string) || d.username.lower() != 'admin'))
+      );
+    }
+
+    function canUpdateDeletedUser(clusterCode) {
+      let m = resolveMember(clusterCode);
+      let d = request.resource.data;
+      return isActiveMember(m) && (
+        m.roleKey == 'ADMIN' ||
+        (m.roleKey == 'MANAGER' &&
+          (!('userCode' in resource.data) || !(resource.data.userCode in ['USR-ADMIN', 'USR-HQ-001'])) &&
+          (!('username' in resource.data) || !(resource.data.username is string) || resource.data.username.lower() != 'admin') &&
+          ('userCode' in resource.data) && ('userCode' in d) && d.userCode == resource.data.userCode)
+      );
+    }
+
+    match /erp_clusters/{clusterCode}/shift_production_logs/{docId} {
+      allow get, list: if isNonAnonymousAuth() && isValidCluster(clusterCode) && canReadBranchDoc(clusterCode);
+      allow create: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidShiftProductionLogDoc(request.resource.data) && canCreateBranchDoc(clusterCode);
+      allow update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidShiftProductionLogDoc(request.resource.data) && canUpdateBranchDoc(clusterCode);
+      allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && canDeleteAdminOrMgrBranchDoc(clusterCode);
+    }
+
+    match /erp_clusters/{clusterCode}/press_machines/{docId} {
+      allow get, list: if isNonAnonymousAuth() && isValidCluster(clusterCode) && canReadBranchDoc(clusterCode);
+      allow create: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidPressMachineDoc(request.resource.data) && canCreateBranchDoc(clusterCode);
+      allow update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidPressMachineDoc(request.resource.data) && canUpdateBranchDoc(clusterCode);
+      allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && canDeleteAdminOrMgrBranchDoc(clusterCode);
+    }
+
+    match /erp_clusters/{clusterCode}/tool_custodies/{docId} {
+      allow get, list: if isNonAnonymousAuth() && isValidCluster(clusterCode) && canReadBranchDoc(clusterCode);
+      allow create: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidToolCustodyDoc(request.resource.data) && canCreateBranchDoc(clusterCode);
+      allow update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidToolCustodyDoc(request.resource.data) && canUpdateBranchDoc(clusterCode);
+      allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && canDeleteAdminOrMgrBranchDoc(clusterCode);
+    }
+
+    match /erp_clusters/{clusterCode}/in_transit_shipments/{docId} {
+      allow get, list: if isNonAnonymousAuth() && isValidCluster(clusterCode) && canReadBranchDoc(clusterCode);
+      allow create: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidInTransitShipmentDoc(request.resource.data) && canCreateBranchDoc(clusterCode);
+      allow update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidInTransitShipmentDoc(request.resource.data) && canUpdateBranchDoc(clusterCode);
+      allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && canDeleteAdminOrMgrBranchDoc(clusterCode);
+    }
+
+    match /erp_clusters/{clusterCode}/daily_checklists/{docId} {
+      allow get, list: if isNonAnonymousAuth() && isValidCluster(clusterCode) && canReadBranchDoc(clusterCode);
+      allow create: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidDailyChecklistDoc(request.resource.data) && canCreateBranchDoc(clusterCode);
+      allow update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidDailyChecklistDoc(request.resource.data) && canUpdateDailyChecklist(clusterCode);
+      allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && canDeleteAdminOrMgrBranchDoc(clusterCode);
+    }
+
+    match /erp_clusters/{clusterCode}/employee_tasks/{docId} {
+      allow get, list: if isNonAnonymousAuth() && isValidCluster(clusterCode) && canReadBranchDoc(clusterCode);
+      allow create: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidEmployeeTaskDoc(request.resource.data) && canCreateEmployeeTask(clusterCode);
+      allow update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidEmployeeTaskDoc(request.resource.data) && canUpdateEmployeeTask(clusterCode);
+      allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && canDeleteAdminOrMgrBranchDoc(clusterCode);
+    }
+
+    match /erp_clusters/{clusterCode}/deleted_users/{docId} {
+      allow get, list: if isNonAnonymousAuth() && isValidCluster(clusterCode) && canReadBranchDoc(clusterCode);
+      allow create: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isReasonablePayload() && canCreateDeletedUser(clusterCode);
+      allow update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isReasonablePayload() && canUpdateDeletedUser(clusterCode);
+      allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && isClusterAdmin(clusterCode);
+    }
+
+    match /erp_clusters/{clusterCode}/deleted_records/{docId} {
+      allow get, list: if isNonAnonymousAuth() && isValidCluster(clusterCode) && canReadBranchDoc(clusterCode);
+      allow create, update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
+        isValidDeletedRecordDoc(request.resource.data) && canGetOrListClusterMembersAdminMgr(clusterCode);
+      allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && isClusterAdmin(clusterCode);
+    }
+
+    // 8f. Generic Operational ERP Collections inside Cluster (Zero-Overlap Short-Circuit)
     match /erp_clusters/{clusterCode}/{collectionName}/{docId} {
-      allow get, list: if isNonAnonymousAuth() &&
-        isValidId(clusterCode) &&
-        clusterCode != 'PMP-ERP-V16-CLUSTER' &&
-        isAllowedErpCollection(collectionName) &&
-        !(collectionName in ['user_accounts', 'pending_requests', 'idempotency_requests']) &&
-        !isLabCollection(collectionName) &&
+      allow get, list: if isGenericErpCollection(collectionName) &&
+        isNonAnonymousAuth() &&
+        isValidCluster(clusterCode) &&
         canReadErpCollection(clusterCode, collectionName);
 
-      allow create: if isNonAnonymousAuth() &&
-        isValidId(clusterCode) &&
-        clusterCode != 'PMP-ERP-V16-CLUSTER' &&
-        isAllowedErpCollection(collectionName) &&
-        !(collectionName in ['user_accounts', 'pending_requests', 'idempotency_requests']) &&
-        !isLabCollection(collectionName) &&
-        isValidId(docId) &&
-        isValidErpDocWrite(collectionName) &&
+      allow create: if isGenericErpCollection(collectionName) &&
+        !(collectionName == 'system_metadata' && docId == 'cluster_owner') &&
+        isNonAnonymousAuth() &&
+        isValidClusterDoc(clusterCode, docId) &&
+        isValidGenericErpDocWrite(collectionName) &&
         canCreateErpCollection(clusterCode, collectionName);
 
-      allow update: if isNonAnonymousAuth() &&
-        isValidId(clusterCode) &&
-        clusterCode != 'PMP-ERP-V16-CLUSTER' &&
-        isAllowedErpCollection(collectionName) &&
-        !(collectionName in ['user_accounts', 'pending_requests', 'idempotency_requests']) &&
-        !isLabCollection(collectionName) &&
+      allow update: if isGenericErpCollection(collectionName) &&
+        !(collectionName == 'system_metadata' && docId == 'cluster_owner') &&
         !isImmutableAuditCollection(collectionName) &&
         !isImmutableJournalLineCollection(collectionName) &&
-        isValidId(docId) &&
-        isValidErpDocWrite(collectionName) &&
+        isNonAnonymousAuth() &&
+        isValidClusterDoc(clusterCode, docId) &&
+        isValidGenericErpDocWrite(collectionName) &&
         canUpdateErpCollection(clusterCode, collectionName) &&
         (!isAppendOnlyMovementCollection(collectionName) || (
           request.resource.data.status == 'REVERSED' &&
           resource.data.status == 'POSTED' &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reversedByEntryNo', 'reversalReason', 'recordVersion', 'updatedAt', 'serverUpdatedAt', 'serverUpdatedBy'])
-        )) &&
-        (!isImmutableFinancialLedgerCollection(collectionName) || isValidFinancialLedgerReversal()) &&
-        (collectionName != 'invoices' || isValidInvoiceSummaryUpdate());
+        ));
 
-      allow delete: if isNonAnonymousAuth() &&
-        isValidId(clusterCode) &&
-        clusterCode != 'PMP-ERP-V16-CLUSTER' &&
-        isAllowedErpCollection(collectionName) &&
-        !(collectionName in ['user_accounts', 'pending_requests', 'idempotency_requests']) &&
-        !isLabCollection(collectionName) &&
+      allow delete: if isGenericErpCollection(collectionName) &&
+        !(collectionName == 'system_metadata' && docId == 'cluster_owner') &&
         !isImmutableAuditCollection(collectionName) &&
         !isAppendOnlyMovementCollection(collectionName) &&
         !isImmutableJournalLineCollection(collectionName) &&
-        !isImmutableFinancialLedgerCollection(collectionName) &&
-        isValidId(docId) &&
+        isNonAnonymousAuth() &&
+        isValidClusterDoc(clusterCode, docId) &&
         canDeleteErpCollection(clusterCode, collectionName);
     }
 
+    // 8g. Hardened Subcollections inside Cluster (H7 Parent-Branch & Single-Lookup RBAC)
     function canAccessSubCollectionParentBranch(clusterCode, col, docId, m) {
       let parentPath = /databases/$(database)/documents/erp_clusters/$(clusterCode)/$(col)/$(docId);
       return isMemberAdmin(m) ||
@@ -1433,33 +1748,31 @@ service cloud.firestore {
         (col != 'lab_excel_imports' || hasLabEdit(m)) &&
         (col != 'raw_material_price_history' || (
           hasProcurementOrCostRead(m) &&
-          (!('newPrice' in d) || (d.newPrice is number && d.newPrice >= 0)) &&
-          (!('previousPrice' in d) || (d.previousPrice is number && d.previousPrice >= 0))
+          optNumGe0(d, 'newPrice') &&
+          optNumGe0(d, 'previousPrice')
         ));
     }
 
     function canReadErpSubCollection(clusterCode, col, docId) {
       let m = resolveMember(clusterCode);
-      return isNonAnonymousAuth() && ('active' in m) && m.active == true && ('roleKey' in m) &&
-        isValidRoleKey(m.roleKey) &&
-        (!(col in ['user_accounts', 'pending_requests']) || isMemberAdmin(m) || isMemberManager(m)) &&
+      return isActiveMember(m) &&
+        (!(col in ['user_accounts', 'pending_requests']) || m.roleKey in ['ADMIN', 'MANAGER']) &&
         (!isLabSecretCollection(col) || hasLabSecretRead(m)) &&
         (col != 'raw_material_price_history' || hasProcurementOrCostRead(m)) &&
         (isLabCollection(col) || (col in ['user_accounts', 'pending_requests', 'idempotency_requests']) || (
-          canReadErpCollection(clusterCode, col) &&
+          canReadErpCollectionForMember(m, col) &&
           canAccessSubCollectionParentBranch(clusterCode, col, docId, m)
         ));
     }
 
     function canCreateErpSubCollection(clusterCode, col, docId) {
       let m = resolveMember(clusterCode);
-      return isNonAnonymousAuth() && ('active' in m) && m.active == true && ('roleKey' in m) &&
-        isValidRoleKey(m.roleKey) &&
+      return isActiveMember(m) &&
         !isIdempotencyCollection(col) &&
-        (!(col in ['user_accounts', 'pending_requests']) || isMemberAdmin(m)) &&
+        (!(col in ['user_accounts', 'pending_requests']) || m.roleKey == 'ADMIN') &&
         (!isLabCollection(col) || canWriteLabSubCollection(m, col)) &&
         (isLabCollection(col) || (col in ['user_accounts', 'pending_requests']) || (
-          canCreateErpCollection(clusterCode, col) &&
+          canCreateErpCollectionForMember(m, col) &&
           canAccessSubCollectionParentBranch(clusterCode, col, docId, m)
         ));
     }
@@ -1467,17 +1780,16 @@ service cloud.firestore {
     function canUpdateErpSubCollection(clusterCode, col, docId) {
       let m = resolveMember(clusterCode);
       let d = request.resource.data;
-      return isNonAnonymousAuth() && ('active' in m) && m.active == true && ('roleKey' in m) &&
-        isValidRoleKey(m.roleKey) &&
+      return isActiveMember(m) &&
         !isImmutableAuditCollection(col) &&
         !isAppendOnlyMovementCollection(col) &&
         !isImmutableJournalLineCollection(col) &&
         !isImmutableFinancialLedgerCollection(col) &&
         !isIdempotencyCollection(col) &&
-        (!(col in ['user_accounts', 'pending_requests']) || isMemberAdmin(m)) &&
-        (!isLabSecretCollection(col) || isMemberAdmin(m) || (isMemberManager(m) && !isLabSecretDenied(m))) &&
+        (!(col in ['user_accounts', 'pending_requests']) || m.roleKey == 'ADMIN') &&
+        (!isLabSecretCollection(col) || m.roleKey == 'ADMIN' || (m.roleKey == 'MANAGER' && !isLabSecretDenied(m))) &&
         (!isLabCollection(col) || canWriteLabSubCollection(m, col)) &&
-        canDeleteErpCollection(clusterCode, col) &&
+        canDeleteErpCollectionForMember(m, col) &&
         (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
         (isLabCollection(col) || (col in ['user_accounts', 'pending_requests']) ||
           canAccessSubCollectionParentBranch(clusterCode, col, docId, m));
@@ -1485,32 +1797,29 @@ service cloud.firestore {
 
     function canDeleteErpSubCollection(clusterCode, col, docId) {
       let m = resolveMember(clusterCode);
-      return isNonAnonymousAuth() && ('active' in m) && m.active == true && ('roleKey' in m) &&
-        isValidRoleKey(m.roleKey) &&
+      return isActiveMember(m) &&
         !isImmutableAuditCollection(col) &&
         !isAppendOnlyMovementCollection(col) &&
         !isImmutableJournalLineCollection(col) &&
         !isImmutableFinancialLedgerCollection(col) &&
         !isIdempotencyCollection(col) &&
-        (!(col in ['user_accounts', 'pending_requests', 'lab_formula_versions', 'raw_material_price_history']) || isMemberAdmin(m)) &&
-        (!isLabSecretCollection(col) || isMemberAdmin(m) || (isMemberManager(m) && !isLabSecretDenied(m))) &&
-        canDeleteErpCollection(clusterCode, col) &&
+        (!(col in ['user_accounts', 'pending_requests', 'lab_formula_versions', 'raw_material_price_history']) || m.roleKey == 'ADMIN') &&
+        (!isLabSecretCollection(col) || m.roleKey == 'ADMIN' || (m.roleKey == 'MANAGER' && !isLabSecretDenied(m))) &&
+        canDeleteErpCollectionForMember(m, col) &&
         (isLabCollection(col) || (col in ['user_accounts', 'pending_requests']) ||
           canAccessSubCollectionParentBranch(clusterCode, col, docId, m));
     }
 
     match /erp_clusters/{clusterCode}/{collectionName}/{docId}/{subCollection}/{subDocId} {
       allow get, list: if isNonAnonymousAuth() &&
-        isValidId(clusterCode) &&
-        clusterCode != 'PMP-ERP-V16-CLUSTER' &&
+        isValidCluster(clusterCode) &&
         isAllowedErpCollection(collectionName) &&
         isValidId(docId) &&
         isValidId(subCollection) &&
         canReadErpSubCollection(clusterCode, collectionName, docId);
 
       allow create: if isNonAnonymousAuth() &&
-        isValidId(clusterCode) &&
-        clusterCode != 'PMP-ERP-V16-CLUSTER' &&
+        isValidCluster(clusterCode) &&
         isAllowedErpCollection(collectionName) &&
         isValidId(docId) &&
         isValidId(subCollection) &&
@@ -1519,8 +1828,7 @@ service cloud.firestore {
         canCreateErpSubCollection(clusterCode, collectionName, docId);
 
       allow update: if isNonAnonymousAuth() &&
-        isValidId(clusterCode) &&
-        clusterCode != 'PMP-ERP-V16-CLUSTER' &&
+        isValidCluster(clusterCode) &&
         isAllowedErpCollection(collectionName) &&
         isValidId(docId) &&
         isValidId(subCollection) &&
@@ -1529,8 +1837,7 @@ service cloud.firestore {
         canUpdateErpSubCollection(clusterCode, collectionName, docId);
 
       allow delete: if isNonAnonymousAuth() &&
-        isValidId(clusterCode) &&
-        clusterCode != 'PMP-ERP-V16-CLUSTER' &&
+        isValidCluster(clusterCode) &&
         isAllowedErpCollection(collectionName) &&
         isValidId(docId) &&
         isValidId(subCollection) &&
