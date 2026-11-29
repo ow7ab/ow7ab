@@ -161,7 +161,7 @@ class CloudAccountSyncRepository(
                 username = username.trim().take(60),
                 role = role.trim().take(80),
                 branch = branch.trim().take(100),
-                permissions = permissions.trim().ifBlank { "الخزن,المبيعات" }.take(300),
+                permissions = permissions.trim().ifBlank { "الخزن,المبيعات" }.take(2000),
                 serverSyncToken = serverSyncToken.trim().take(120),
                 active = active
             )
@@ -204,7 +204,7 @@ class CloudAccountSyncRepository(
                 username = username.trim().take(60),
                 role = role.trim().take(80),
                 branch = branch.trim().take(100),
-                permissions = permissions.trim().ifBlank { "الخزن" }.take(300),
+                permissions = permissions.trim().ifBlank { "الخزن" }.take(2000),
                 serverSyncToken = serverSyncToken.trim().take(120),
                 active = active
             )

@@ -7,7 +7,11 @@
 -->
 <full-backup-content>
     <include domain="sharedpref" path="."/>
-    <!-- Exclude device session and biometric preferences so transferring app to another device requires login -->
+    <!-- Exclude device session, security shield, and biometric preferences so transferring app to another device requires login -->
     <exclude domain="sharedpref" path="pmp_device_session_prefs.xml"/>
     <exclude domain="sharedpref" path="pmp_biometric_prefs.xml"/>
+    <exclude domain="sharedpref" path="pmp_biometric_device_binding.xml"/>
+    <exclude domain="sharedpref" path="pmp_security_prefs.xml"/>
+    <exclude domain="sharedpref" path="pmp_auth_security_shield_v2.xml"/>
+    <exclude domain="sharedpref" path="pmp_update_notification_prefs.xml"/>
 </full-backup-content>

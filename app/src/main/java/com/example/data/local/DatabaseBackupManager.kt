@@ -1,18 +1,92 @@
 package com.example.data.local
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.KeyStore
+import java.util.concurrent.atomic.AtomicReference
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 object DatabaseBackupManager {
 
     private const val TAG = "DatabaseBackupManager"
     private const val BACKUP_FILE_NAME = "pmp_erp_persistent_backup.json"
+    private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+    private const val BACKUP_KEYSTORE_ALIAS = "pmp_erp_backup_aes_gcm_v1"
+    private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
+    private const val GCM_TAG_BITS = 128
+    private const val CIPHER_PREFIX = "PMPBK_AESGCM_V1:"
+    private const val PROTECTED_PLACEHOLDER = "[AES_GCM_PROTECTED]"
     private val snapshotLock = Any()
+    // Ephemeral runtime AES-256 key used only in headless JVM / Robolectric unit tests when AndroidKeyStore is absent
+    private val ephemeralJvmKeyRef = AtomicReference<SecretKey?>(null)
+
+    private fun getOrCreateBackupKey(): SecretKey {
+        try {
+            val ks = KeyStore.getInstance(KEYSTORE_PROVIDER)
+            ks.load(null)
+            (ks.getKey(BACKUP_KEYSTORE_ALIAS, null) as? SecretKey)?.let { return it }
+
+            val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+            val spec = KeyGenParameterSpec.Builder(
+                BACKUP_KEYSTORE_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            keyGen.init(spec)
+            return keyGen.generateKey()
+        } catch (_: Throwable) {
+            return ephemeralJvmKeyRef.updateAndGet { existing ->
+                existing ?: KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+            }!!
+        }
+    }
+
+    internal fun sealSensitivePayload(plaintext: String, aad: String = "PMP-BACKUP-V8"): String {
+        val key = getOrCreateBackupKey()
+        val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        if (aad.isNotEmpty()) {
+            cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
+        }
+        val iv = cipher.iv
+        val encrypted = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        val ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP)
+        val dataB64 = Base64.encodeToString(encrypted, Base64.NO_WRAP)
+        return "$CIPHER_PREFIX$ivB64:$dataB64"
+    }
+
+    internal fun unsealSensitivePayload(envelope: String, aad: String = "PMP-BACKUP-V8"): Result<String> = runCatching {
+        require(envelope.startsWith(CIPHER_PREFIX)) { "Invalid encrypted backup envelope prefix" }
+        val parts = envelope.removePrefix(CIPHER_PREFIX).split(":")
+        require(parts.size == 2) { "Malformed encrypted backup envelope" }
+        val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+        val cipherBytes = Base64.decode(parts[1], Base64.NO_WRAP)
+        val key = getOrCreateBackupKey()
+        val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        if (aad.isNotEmpty()) {
+            cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
+        }
+        String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
+    }
+
+    internal fun resetEphemeralTestKeyForTesting() {
+        ephemeralJvmKeyRef.set(null)
+    }
 
     /**
      * Creates an offline JSON snapshot of all core ERP tables.
@@ -39,7 +113,8 @@ object DatabaseBackupManager {
             }
 
             val root = JSONObject()
-            root.put("version", 7)
+            root.put("version", 8)
+            root.put("encryptionScheme", "ANDROID_KEYSTORE_AES_256_GCM")
             root.put("timestamp", System.currentTimeMillis())
             root.put("clusterEpoch", DeletedRecordsRegistry.getClusterEpoch())
 
@@ -199,16 +274,12 @@ object DatabaseBackupManager {
             }
             root.put("cashboxes", cashArray)
 
-            // 8. User Accounts (excluding permanently deleted tombstones)
+            // 8. User Accounts (excluding permanently deleted tombstones; sensitive credentials encrypted via Android Keystore AES-256-GCM)
             val userAccounts = dao.getUserAccountsDirect()
             val userArray = JSONArray()
             userAccounts.forEach { u ->
                 if (!DeletedAccountsRegistry.isDeleted(u.userCode, u.username, u.phoneOrEmail)) {
-                    userArray.put(JSONObject().apply {
-                        put("id", u.id)
-                        put("userCode", u.userCode)
-                        put("fullName", u.fullName)
-                        put("username", u.username)
+                    val sensitiveCredsJson = JSONObject().apply {
                         put("phoneOrEmail", u.phoneOrEmail)
                         put("pinOrPassword", u.pinOrPassword)
                         put("role", u.role)
@@ -216,6 +287,22 @@ object DatabaseBackupManager {
                         put("permissions", u.permissions)
                         put("serverSyncToken", u.serverSyncToken)
                         put("remoteServerId", u.remoteServerId)
+                        put("active", u.active)
+                    }.toString()
+                    val sealedCreds = sealSensitivePayload(sensitiveCredsJson, aad = "USER_ACCOUNT:${u.userCode}")
+                    userArray.put(JSONObject().apply {
+                        put("id", u.id)
+                        put("userCode", u.userCode)
+                        put("fullName", u.fullName)
+                        put("username", u.username)
+                        put("phoneOrEmail", PROTECTED_PLACEHOLDER)
+                        put("pinOrPassword", PROTECTED_PLACEHOLDER)
+                        put("role", u.role)
+                        put("branch", u.branch)
+                        put("permissions", u.permissions)
+                        put("serverSyncToken", PROTECTED_PLACEHOLDER)
+                        put("remoteServerId", "")
+                        put("sensitiveCiphertext", sealedCreds)
                         put("syncStatus", u.syncStatus)
                         put("serverEndpoint", u.serverEndpoint)
                         put("isCurrentSession", false)
@@ -396,7 +483,15 @@ object DatabaseBackupManager {
                         put("warningsCount", exImp.warningsCount)
                         put("approvalStatus", exImp.approvalStatus)
                         put("checksumSha256", exImp.checksumSha256)
-                        put("restrictedSummaryJson", exImp.restrictedSummaryJson)
+                        if (exImp.restrictedSummaryJson.isNotBlank() && exImp.restrictedSummaryJson != "{}") {
+                            put(
+                                "restrictedSummaryCiphertext",
+                                sealSensitivePayload(exImp.restrictedSummaryJson, aad = "LAB_EXCEL:${exImp.importNo}")
+                            )
+                            put("restrictedSummaryJson", PROTECTED_PLACEHOLDER)
+                        } else {
+                            put("restrictedSummaryJson", exImp.restrictedSummaryJson)
+                        }
                         put("referenceArchivePath", exImp.referenceArchivePath)
                         put("importedBy", exImp.importedBy)
                         put("idempotencyKey", exImp.idempotencyKey)
@@ -514,6 +609,53 @@ object DatabaseBackupManager {
                         continue
                     }
 
+                    // Decrypt v8 AES-256-GCM encrypted credentials if present; fall back seamlessly to legacy v1..v7 plaintext backups
+                    val sealedEnvelope = obj.optString("sensitiveCiphertext", "").trim()
+                    var resolvedEmail = if (uEmail == PROTECTED_PLACEHOLDER) "" else uEmail
+                    var resolvedPin = obj.optString("pinOrPassword", "1234").let {
+                        if (it == PROTECTED_PLACEHOLDER) "" else it
+                    }
+                    var resolvedRole = obj.optString("role")
+                    var resolvedBranch = obj.optString("branch")
+                    var resolvedPermissions = obj.optString("permissions")
+                    var resolvedSyncToken = obj.optString("serverSyncToken").let {
+                        if (it == PROTECTED_PLACEHOLDER) "" else it
+                    }
+                    var resolvedRemoteServerId = obj.optString("remoteServerId")
+                    var resolvedActive = obj.optBoolean("active", true)
+
+                    if (sealedEnvelope.isNotBlank()) {
+                        val decryptedRes = unsealSensitivePayload(sealedEnvelope, aad = "USER_ACCOUNT:$uCode")
+                        if (decryptedRes.isSuccess) {
+                            val secObj = JSONObject(decryptedRes.getOrThrow())
+                            resolvedEmail = secObj.optString("phoneOrEmail", resolvedEmail)
+                            resolvedPin = secObj.optString("pinOrPassword", resolvedPin)
+                            resolvedRole = secObj.optString("role", resolvedRole)
+                            resolvedBranch = secObj.optString("branch", resolvedBranch)
+                            resolvedPermissions = secObj.optString("permissions", resolvedPermissions)
+                            resolvedSyncToken = secObj.optString("serverSyncToken", resolvedSyncToken)
+                            resolvedRemoteServerId = secObj.optString("remoteServerId", resolvedRemoteServerId)
+                            resolvedActive = secObj.optBoolean("active", resolvedActive)
+                        } else {
+                            Log.e(
+                                TAG,
+                                "AES-GCM decryption failed for user backup ($uCode); refusing protected placeholder fallback",
+                                decryptedRes.exceptionOrNull()
+                            )
+                            if (resolvedPin.isBlank()) {
+                                continue
+                            }
+                        }
+                    }
+
+                    // Check deletion tombstone again against decrypted email
+                    if (DeletedAccountsRegistry.isDeleted(uCode, uName, resolvedEmail)) {
+                        if (uId > 0) dao.deleteUserAccount(uId)
+                        if (uCode.isNotBlank()) dao.deleteUserAccountByCode(uCode)
+                        if (uName.isNotBlank()) dao.deleteUserAccountByUsername(uName)
+                        continue
+                    }
+
                     val existing = currentUsers.firstOrNull { it.id == uId || (it.userCode.isNotBlank() && it.userCode == uCode) }
                     val isSession = (existing != null && existing.isCurrentSession) || (currentActiveId != null && uId == currentActiveId)
                     list.add(
@@ -522,17 +664,17 @@ object DatabaseBackupManager {
                             userCode = uCode,
                             fullName = obj.optString("fullName"),
                             username = uName,
-                            phoneOrEmail = uEmail,
-                            pinOrPassword = obj.optString("pinOrPassword", "1234"),
-                            role = obj.optString("role"),
-                            branch = obj.optString("branch"),
-                            permissions = obj.optString("permissions"),
-                            serverSyncToken = obj.optString("serverSyncToken"),
-                            remoteServerId = obj.optString("remoteServerId"),
+                            phoneOrEmail = resolvedEmail,
+                            pinOrPassword = resolvedPin.ifBlank { "1234" },
+                            role = resolvedRole,
+                            branch = resolvedBranch,
+                            permissions = resolvedPermissions,
+                            serverSyncToken = resolvedSyncToken,
+                            remoteServerId = resolvedRemoteServerId,
                             syncStatus = obj.optString("syncStatus", "APPROVED_BY_MANAGER"),
                             serverEndpoint = obj.optString("serverEndpoint"),
                             isCurrentSession = isSession,
-                            active = obj.optBoolean("active", true),
+                            active = resolvedActive,
                             createdAt = obj.optLong("createdAt", System.currentTimeMillis())
                         )
                     )
@@ -893,7 +1035,17 @@ object DatabaseBackupManager {
                                 warningsCount = o.optInt("warningsCount", 0),
                                 approvalStatus = o.optString("approvalStatus", "NEEDS_REVIEW"),
                                 checksumSha256 = o.optString("checksumSha256", ""),
-                                restrictedSummaryJson = o.optString("restrictedSummaryJson", "{}"),
+                                restrictedSummaryJson = run {
+                                    val importNoVal = o.optString("importNo")
+                                    val cipherVal = o.optString("restrictedSummaryCiphertext", "").trim()
+                                    if (cipherVal.isNotBlank()) {
+                                        unsealSensitivePayload(cipherVal, aad = "LAB_EXCEL:$importNoVal")
+                                            .getOrElse { "{}" }
+                                    } else {
+                                        val plain = o.optString("restrictedSummaryJson", "{}")
+                                        if (plain == PROTECTED_PLACEHOLDER) "{}" else plain
+                                    }
+                                },
                                 referenceArchivePath = o.optString("referenceArchivePath", ""),
                                 importedBy = o.optString("importedBy", ""),
                                 idempotencyKey = o.optString("idempotencyKey", ""),

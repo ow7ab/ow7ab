@@ -48,12 +48,16 @@ class NetworkConnectivityMonitor private constructor(context: Context) {
                 override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
                     val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                     val isValidated = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-                        networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
-                            !networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)
+                        networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                     } else {
                         true
                     }
-                    val nowOnline = hasInternet && isValidated
+                    val notSuspended = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                        networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)
+                    } else {
+                        true
+                    }
+                    val nowOnline = hasInternet && isValidated && notSuspended
                     val wasOffline = !_isOnline.value
                     _isOnline.value = nowOnline
                     if (wasOffline && nowOnline) {

@@ -354,13 +354,17 @@ class PmpRepository(
     ) {
         if (amount <= 0) return@runInTransaction Result.failure(Exception("المبلغ يجب أن يكون أكبر من صفر"))
 
-        val cleanCurrency = currency.trim().uppercase().ifBlank { "SDG" }
+        val cleanCashbox = cashbox.trim().ifBlank { "خزنة السودان" }
+        val canonicalCurrency = com.example.util.TreasuryBalanceNormalizer.resolveCanonicalCurrency(currency, cleanCashbox)
+        val cleanCurrency = canonicalCurrency
+        // Apply customer payments strictly to invoices of the matching canonical currency to avoid 1:1 cross-currency distortion
         val activeInvoices = dao.getInvoicesDirect()
-            .filter { it.customerId == customerId && it.status == "active" }
-            .sortedWith(
-                compareByDescending<InvoiceEntity> { it.currency.equals(cleanCurrency, ignoreCase = true) }
-                    .thenBy { it.id }
-            )
+            .filter {
+                it.customerId == customerId &&
+                    it.status == "active" &&
+                    com.example.util.TreasuryBalanceNormalizer.resolveCanonicalCurrency(it.currency) == canonicalCurrency
+            }
+            .sortedBy { it.id }
 
         val allPayments = dao.getInvoicePaymentsDirect()
 
@@ -411,8 +415,6 @@ class PmpRepository(
         val ref = "PAY-CUST-$customerId-${nowMs % 100000}"
         val freshUuid = java.util.UUID.randomUUID().toString()
         val uniqueDocId = "MOV-${nowMs}-${freshUuid.take(8)}"
-        val cleanCashbox = cashbox.trim().ifBlank { "خزنة السودان" }
-        val canonicalCurrency = com.example.util.TreasuryBalanceNormalizer.resolveCanonicalCurrency(currency, cleanCashbox)
         val movId = dao.insertMovement(
             MovementEntity(
                 txDate = date,
@@ -437,8 +439,8 @@ class PmpRepository(
             referenceDocNo = ref,
             payDate = date,
             customerName = customerName,
-            cashbox = cashbox,
-            currency = currency,
+            cashbox = cleanCashbox,
+            currency = canonicalCurrency,
             amount = amount,
             actor = user
         )
@@ -726,7 +728,8 @@ class PmpRepository(
         val finalDiscount = discount.coerceIn(0.0, subtotal)
         val total = (subtotal - finalDiscount).coerceAtLeast(0.0)
 
-        val invoiceNumber = "INV-" + SimpleDateFormat("yyMMdd-HHmmss", Locale.getDefault()).format(Date())
+        val uniqueInvoiceSuffix = java.util.UUID.randomUUID().toString().take(4).uppercase(Locale.US)
+        val invoiceNumber = "INV-" + SimpleDateFormat("yyMMdd-HHmmss", Locale.US).format(Date()) + "-$uniqueInvoiceSuffix"
 
         val allWarehousesById = dao.getWarehousesDirect().associateBy { it.id }
         for (item in normalizedItems) {
@@ -903,6 +906,14 @@ class PmpRepository(
         if (invoice.status.equals("cancelled", ignoreCase = true) || invoice.status == "ملغاة") {
             return@runInTransaction Result.failure(Exception("لا يمكن تحصيل دفعة لفاتورة ملغاة"))
         }
+        val cleanPayBox = cashbox.trim().ifBlank { "خزنة السودان" }
+        val canonicalPayCur = com.example.util.TreasuryBalanceNormalizer.resolveCanonicalCurrency(currency, cleanPayBox)
+        val canonicalInvoiceCur = com.example.util.TreasuryBalanceNormalizer.resolveCanonicalCurrency(invoice.currency)
+        if (canonicalPayCur != canonicalInvoiceCur) {
+            return@runInTransaction Result.failure(
+                Exception("عملة السداد ($canonicalPayCur) لا تطابق عملة الفاتورة ($canonicalInvoiceCur)")
+            )
+        }
         val activePaid = dao.getInvoicePaymentsByInvoiceIdDirect(invoiceId)
             .filter { it.status == "active" }
             .sumOf { it.amount }
@@ -911,13 +922,13 @@ class PmpRepository(
             return@runInTransaction Result.failure(Exception("مبلغ الدفعة يتجاوز المتبقي المستحق على الفاتورة"))
         }
 
-        val cleanCurrency = currency.trim().uppercase().ifBlank { "SDG" }
+        val cleanCurrency = canonicalPayCur
         val taggedNote = if (note.contains("[$cleanCurrency]")) note else "${note.ifBlank { "سداد دفعة" }} [$cleanCurrency]"
         val payId = dao.insertInvoicePayment(
             InvoicePaymentEntity(
                 invoiceId = invoiceId,
                 payDate = date,
-                cashbox = cashbox,
+                cashbox = cleanPayBox,
                 amount = amount,
                 note = taggedNote,
                 createdBy = user
@@ -926,8 +937,6 @@ class PmpRepository(
 
         val payMovNow = System.currentTimeMillis()
         val payMovUuid = java.util.UUID.randomUUID().toString()
-        val cleanPayBox = cashbox.trim().ifBlank { "خزنة السودان" }
-        val canonicalPayCur = com.example.util.TreasuryBalanceNormalizer.resolveCanonicalCurrency(currency, cleanPayBox)
         dao.insertMovement(
             MovementEntity(
                 txDate = date,
@@ -1406,10 +1415,12 @@ class PmpRepository(
     suspend fun resetCashboxBalance(cashboxName: String, user: String): Result<List<MovementEntity>> = runInTransaction(
         operationName = "ZERO_CASHBOX",
         entityType = "movements",
-        details = "تصفير كامل حركات ورصيد خزنة: $cashboxName"
+        details = "تصفير حركات ورصيد خزنة عبر القيود العكسية الموثقة: $cashboxName"
     ) {
         val cleanBox = cashboxName.trim()
         val clearedMovements = dao.getMovementsByCashboxNormalized(cleanBox)
+        val now = System.currentTimeMillis()
+        val reversedMovements = mutableListOf<MovementEntity>()
         clearedMovements.forEach { m ->
             val aliases = listOfNotNull(
                 m.id.toString(),
@@ -1425,13 +1436,41 @@ class PmpRepository(
                 primaryDocId = m.cloudDocId.ifBlank { "MOV-${m.id}" },
                 actor = user
             )
+            if (!com.example.util.TreasuryBalanceNormalizer.isCancelledOrReversedStatus(m.status)) {
+                val cleanRef = m.reference.trim().ifBlank { "MOV-${m.id}" }
+                val revRef = "REV-RESET-$cleanRef"
+                val reason = "تصفير معتمد لحركات ورصيد خزنة $cleanBox بواسطة $user"
+                val reversedEntity = m.copy(
+                    status = "reversed",
+                    reversedByRef = revRef,
+                    reversalReason = reason,
+                    updatedAt = now,
+                    syncStatus = "PENDING"
+                )
+                dao.updateMovement(reversedEntity)
+                reversedMovements.add(reversedEntity)
+                if (!com.example.util.TreasuryBalanceNormalizer.isLocalDemoSeedMovement(m)) {
+                    val oppositeDirection = if (com.example.util.TreasuryBalanceNormalizer.isMovementInflow(m.direction)) {
+                        "منصرف"
+                    } else {
+                        "وارد"
+                    }
+                    accountingEngine?.postTreasuryMovementJournalInternal(
+                        m.copy(
+                            direction = oppositeDirection,
+                            reference = revRef,
+                            description = "قيد عكسي لتصفير خزنة $cleanBox ($cleanRef): ${m.description}",
+                            createdBy = user
+                        )
+                    )
+                }
+            }
         }
-        dao.clearMovementsByCashbox(cleanBox)
         dao.insertAuditLog(
             AuditLogEntity(
                 username = user,
                 action = "ZERO_CASHBOX",
-                detail = "تصفير كامل حركات ورصيد خزنة: $cleanBox (حذف ${clearedMovements.size} حركة وتسجيل شواهد منع العودة)"
+                detail = "تصفير حركات ورصيد خزنة: $cleanBox (عكس ${reversedMovements.size} حركة موثقة دون حذف سجلات الأستاذ)"
             )
         )
         Result.success(clearedMovements)
@@ -2039,17 +2078,22 @@ class PmpRepository(
             allUsers.firstOrNull { it.userCode == "USR-HQ-001" || it.role.contains("مدير النظام") }
                 ?: allUsers.firstOrNull { it.phoneOrEmail.lowercase(Locale.ROOT) == cleanEmail }
         } else {
+            // Match only by verified Firebase UID or exact verified email (never bare email local-part == username,
+            // which could collide across different domains and hijack an unrelated local account).
             allUsers.firstOrNull { user ->
                 (uid.isNotBlank() && user.remoteServerId == uid) ||
-                    (cleanEmail.isNotBlank() && user.phoneOrEmail.lowercase(Locale.ROOT) == cleanEmail) ||
-                    user.username.lowercase(Locale.ROOT) == usernameCandidate
+                    (cleanEmail.isNotBlank() && user.phoneOrEmail.trim().lowercase(Locale.ROOT) == cleanEmail)
             }
         }
 
         if (existing != null) {
-            // Delete any duplicate pending accounts created by earlier repeated clicks with the same email or username
-            allUsers.filter { it.id != existing.id && ((cleanEmail.isNotBlank() && it.phoneOrEmail.equals(cleanEmail, ignoreCase = true)) || it.username.equals(usernameCandidate, ignoreCase = true)) && it.syncStatus == "PENDING_MANAGER_APPROVAL" }
-                .forEach { dup -> dao.deleteUserAccount(dup.id) }
+            // Delete only genuine duplicate pending rows sharing the same verified email or Firebase UID
+            allUsers.filter {
+                it.id != existing.id &&
+                    it.syncStatus == "PENDING_MANAGER_APPROVAL" &&
+                    ((cleanEmail.isNotBlank() && it.phoneOrEmail.trim().equals(cleanEmail, ignoreCase = true)) ||
+                        (uid.isNotBlank() && it.remoteServerId == uid))
+            }.forEach { dup -> dao.deleteUserAccount(dup.id) }
 
             // Check if the account is still awaiting manager approval or is inactive (unless it is the primary manager email)
             if (!isPrimaryManagerEmail && (existing.syncStatus == "PENDING_MANAGER_APPROVAL" || !existing.active)) {

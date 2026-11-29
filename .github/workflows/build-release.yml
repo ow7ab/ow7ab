@@ -652,7 +652,15 @@ jobs:
           print(f"Resolved Monotonic Build Identity: {build_id} (versionCode={v_code}, versionName={v_name_str}) -> {apk_filename}")
           PYEOF
 
-      - name: Run Automated Unit & Update Verification Tests (Gate Before APK Build)
+      - name: Set up Node.js 22 (For Firebase Emulators & Unified Web Build)
+        if: env.WEBSITE_ONLY != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: 'web/package-lock.json'
+
+      - name: Run Firestore Emulator Security Tests & Android Unit Tests (Zero Skips Gate)
         if: env.WEBSITE_ONLY != 'true'
         env:
           FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
@@ -663,17 +671,17 @@ jobs:
           else
             GRADLE_CMD="gradle"
           fi
-          echo "Compiling Kotlin sources and running automated unit tests using ${GRADLE_CMD}..."
-          ${GRADLE_CMD} :app:compileDebugKotlin :app:testDebugUnitTest \
-            -PversionCode="${V_CODE}" \
-            -PversionName="${V_NAME}" \
-            -PgitCommit="${GIT_COMMIT_SHORT}" \
-            -PbuildTimestampUtc="${PUBLISHED_AT_UTC}" \
-            -PbuildId="${BUILD_ID}" \
-            -PdefaultWebClientId="${DEFAULT_WEB_CLIENT_ID}" \
-            --no-daemon
 
-      - name: Build Signed APK with Embedded Build Identity
+          mkdir -p /tmp/pmp-fb-tools
+          npm --prefix /tmp/pmp-fb-tools install --no-save --no-audit --no-fund firebase-tools @firebase/rules-unit-testing
+
+          echo "Starting Firebase Auth (9099) & Firestore (8085) emulators and running security + Android unit tests..."
+          /tmp/pmp-fb-tools/node_modules/.bin/firebase emulators:exec \
+            --project demo-no-project \
+            --only auth,firestore \
+            "NODE_PATH=/tmp/pmp-fb-tools/node_modules node --test firestore.test.js && ${GRADLE_CMD} :app:compileDebugKotlin :app:compileReleaseKotlin :app:testDebugUnitTest -PversionCode='${V_CODE}' -PversionName='${V_NAME}' -PgitCommit='${GIT_COMMIT_SHORT}' -PbuildTimestampUtc='${PUBLISHED_AT_UTC}' -PbuildId='${BUILD_ID}' -PdefaultWebClientId='${DEFAULT_WEB_CLIENT_ID}' --no-daemon"
+
+      - name: Run Android Lint Verification
         if: env.WEBSITE_ONLY != 'true'
         env:
           FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
@@ -684,8 +692,7 @@ jobs:
           else
             GRADLE_CMD="gradle"
           fi
-          echo "Building signed production APK using ${GRADLE_CMD}..."
-          ${GRADLE_CMD} :app:assembleDebug \
+          ${GRADLE_CMD} :app:lintDebug \
             -PversionCode="${V_CODE}" \
             -PversionName="${V_NAME}" \
             -PgitCommit="${GIT_COMMIT_SHORT}" \
@@ -694,19 +701,66 @@ jobs:
             -PdefaultWebClientId="${DEFAULT_WEB_CLIENT_ID}" \
             --no-daemon
 
-      - name: Verify Compiled APK Binary (Package Name, Version, Signature & Checksum)
+      - name: Upload Android Lint Report
+        if: env.WEBSITE_ONLY != 'true' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-lint-report
+          path: app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
+
+      - name: Build Signed Debug & Production Release APK/AAB with Authorized Signing Identity
+        if: env.WEBSITE_ONLY != 'true'
+        env:
+          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+          KEYSTORE_PATH: ${{ github.workspace }}/debug.keystore
+          STORE_PASSWORD: android
+          KEY_ALIAS: androiddebugkey
+          KEY_PASSWORD: android
+        run: |
+          set -euo pipefail
+          if [ -x "./gradlew" ]; then
+            GRADLE_CMD="./gradlew"
+          else
+            GRADLE_CMD="gradle"
+          fi
+          echo "Building verified Debug APK, R8-minified Release APK, and Release AAB using ${GRADLE_CMD}..."
+          ${GRADLE_CMD} :app:assembleDebug :app:assembleRelease :app:bundleRelease \
+            -PversionCode="${V_CODE}" \
+            -PversionName="${V_NAME}" \
+            -PgitCommit="${GIT_COMMIT_SHORT}" \
+            -PbuildTimestampUtc="${PUBLISHED_AT_UTC}" \
+            -PbuildId="${BUILD_ID}" \
+            -PdefaultWebClientId="${DEFAULT_WEB_CLIENT_ID}" \
+            --no-daemon
+
+      - name: Verify Compiled Release APK & AAB Binaries (Package Name, Version, Signature & Checksum)
         if: env.WEBSITE_ONLY != 'true'
         run: |
           set -euo pipefail
-          APK_SOURCE="app/build/outputs/apk/debug/app-debug.apk"
-          if [ ! -f "$APK_SOURCE" ]; then
-            echo "::error::APK file was not generated at $APK_SOURCE"
+          DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
+          APK_SOURCE="app/build/outputs/apk/release/app-release.apk"
+          AAB_SOURCE="app/build/outputs/bundle/release/app-release.aab"
+          if [ ! -f "$DEBUG_APK" ]; then
+            echo "::error::Debug APK file was not generated at $DEBUG_APK"
             exit 1
           fi
+          if [ ! -f "$APK_SOURCE" ]; then
+            echo "::error::Release APK file was not generated at $APK_SOURCE"
+            exit 1
+          fi
+          if [ ! -f "$AAB_SOURCE" ]; then
+            echo "::error::Release AAB file was not generated at $AAB_SOURCE"
+            exit 1
+          fi
+
+          AAB_FILENAME="pmp-paints-v${V_NAME#v}-b${V_CODE}.aab"
+          echo "AAB_FILENAME=${AAB_FILENAME}" >> "$GITHUB_ENV"
 
           mkdir -p release_out public
           cp "$APK_SOURCE" "release_out/${APK_FILENAME}"
           cp "$APK_SOURCE" "release_out/pmp-paints-latest.apk"
+          cp "$AAB_SOURCE" "release_out/${AAB_FILENAME}"
           cp "$APK_SOURCE" "public/${APK_FILENAME}"
           cp "$APK_SOURCE" "public/pmp-paints-latest.apk"
 
@@ -892,6 +946,7 @@ jobs:
           files: |
             release_out/${{ env.APK_FILENAME }}
             release_out/pmp-paints-latest.apk
+            release_out/${{ env.AAB_FILENAME }}
             release_out/version.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -913,14 +968,6 @@ jobs:
           except Exception as exc:
               print(f"::warning::Direct unauthenticated probe returned ({exc}); GitHub Pages deployment will also serve public assets.")
           PYEOF
-
-      - name: Set up Node.js for Unified Web Build
-        if: github.event_name != 'pull_request' && env.WEBSITE_ONLY != 'true'
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: 'npm'
-          cache-dependency-path: 'web/package-lock.json'
 
       - name: Build Unified ERP & Official APK Download Website
         if: github.event_name != 'pull_request' && env.WEBSITE_ONLY != 'true'

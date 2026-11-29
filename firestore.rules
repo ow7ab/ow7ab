@@ -1265,10 +1265,13 @@ service cloud.firestore {
     }
 
     // 8d-lab. Dedicated Low-Expression Rules for Chemical Lab IP, Versions, QC & Price History
+    function isLabSecretCollection(col) {
+      return col in ['lab_formulations', 'formulations', 'lab_formula_versions', 'lab_excel_imports'];
+    }
+
     function isLabCollection(col) {
-      return col in [
-        'lab_formulations', 'formulations', 'lab_formula_versions',
-        'lab_formula_summaries', 'lab_experiments', 'lab_excel_imports', 'raw_material_price_history'
+      return isLabSecretCollection(col) || col in [
+        'lab_formula_summaries', 'lab_experiments', 'raw_material_price_history'
       ];
     }
 
@@ -1395,36 +1398,144 @@ service cloud.firestore {
         canDeleteErpCollection(clusterCode, collectionName);
     }
 
+    function canAccessSubCollectionParentBranch(clusterCode, col, docId, m) {
+      let parentPath = /databases/$(database)/documents/erp_clusters/$(clusterCode)/$(col)/$(docId);
+      return isMemberAdmin(m) ||
+        (col in ['system_config', 'system_metadata', 'config']) ||
+        !exists(parentPath) ||
+        !('branch' in get(parentPath).data) ||
+        canMemberAccessBranch(m, get(parentPath).data.branch);
+    }
+
+    function canWriteLabSubCollection(m, col) {
+      let d = request.resource.data;
+      return (!(col in ['lab_formulations', 'formulations']) || (
+          (hasLabEdit(m) || hasLabApprove(m)) &&
+          (!isApprovingFormulaWrite(d) || hasLabApprove(m))
+        )) &&
+        (col != 'lab_formula_versions' || (
+          (hasLabEdit(m) || hasLabApprove(m)) &&
+          (!isApprovingFormulaWrite(d) || hasLabApprove(m)) &&
+          (resource == null || !('approvalStatus' in resource.data) || resource.data.approvalStatus != 'APPROVED' || hasLabApprove(m))
+        )) &&
+        (col != 'lab_formula_summaries' || (
+          !('ingredientsJson' in d) && !('ingredients' in d) &&
+          !('confidentialCiphertext' in d) && !('saltBase64' in d) && !('ivBase64' in d) &&
+          (hasLabEdit(m) || hasLabApprove(m))
+        )) &&
+        (col != 'lab_experiments' || (
+          !('ingredientsJson' in d) &&
+          !('confidentialCiphertext' in d) && !('saltBase64' in d) && !('ivBase64' in d) &&
+          (hasLabEdit(m) || hasQcGate(m)) &&
+          (!('decision' in d) || !(d.decision in ['APPROVED', 'REJECTED', 'RETEST']) || hasQcGate(m)) &&
+          (!('status' in d) || !(d.status in ['PASSED', 'FAILED', 'RETEST_REQUIRED']) || hasQcGate(m))
+        )) &&
+        (col != 'lab_excel_imports' || hasLabEdit(m)) &&
+        (col != 'raw_material_price_history' || (
+          hasProcurementOrCostRead(m) &&
+          (!('newPrice' in d) || (d.newPrice is number && d.newPrice >= 0)) &&
+          (!('previousPrice' in d) || (d.previousPrice is number && d.previousPrice >= 0))
+        ));
+    }
+
+    function canReadErpSubCollection(clusterCode, col, docId) {
+      let m = resolveMember(clusterCode);
+      return isNonAnonymousAuth() && ('active' in m) && m.active == true && ('roleKey' in m) &&
+        isValidRoleKey(m.roleKey) &&
+        (!(col in ['user_accounts', 'pending_requests']) || isMemberAdmin(m) || isMemberManager(m)) &&
+        (!isLabSecretCollection(col) || hasLabSecretRead(m)) &&
+        (col != 'raw_material_price_history' || hasProcurementOrCostRead(m)) &&
+        (isLabCollection(col) || (col in ['user_accounts', 'pending_requests', 'idempotency_requests']) || (
+          canReadErpCollection(clusterCode, col) &&
+          canAccessSubCollectionParentBranch(clusterCode, col, docId, m)
+        ));
+    }
+
+    function canCreateErpSubCollection(clusterCode, col, docId) {
+      let m = resolveMember(clusterCode);
+      return isNonAnonymousAuth() && ('active' in m) && m.active == true && ('roleKey' in m) &&
+        isValidRoleKey(m.roleKey) &&
+        !isIdempotencyCollection(col) &&
+        (!(col in ['user_accounts', 'pending_requests']) || isMemberAdmin(m)) &&
+        (!isLabCollection(col) || canWriteLabSubCollection(m, col)) &&
+        (isLabCollection(col) || (col in ['user_accounts', 'pending_requests']) || (
+          canCreateErpCollection(clusterCode, col) &&
+          canAccessSubCollectionParentBranch(clusterCode, col, docId, m)
+        ));
+    }
+
+    function canUpdateErpSubCollection(clusterCode, col, docId) {
+      let m = resolveMember(clusterCode);
+      let d = request.resource.data;
+      return isNonAnonymousAuth() && ('active' in m) && m.active == true && ('roleKey' in m) &&
+        isValidRoleKey(m.roleKey) &&
+        !isImmutableAuditCollection(col) &&
+        !isAppendOnlyMovementCollection(col) &&
+        !isImmutableJournalLineCollection(col) &&
+        !isImmutableFinancialLedgerCollection(col) &&
+        !isIdempotencyCollection(col) &&
+        (!(col in ['user_accounts', 'pending_requests']) || isMemberAdmin(m)) &&
+        (!isLabSecretCollection(col) || isMemberAdmin(m) || (isMemberManager(m) && !isLabSecretDenied(m))) &&
+        (!isLabCollection(col) || canWriteLabSubCollection(m, col)) &&
+        canDeleteErpCollection(clusterCode, col) &&
+        (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
+        (isLabCollection(col) || (col in ['user_accounts', 'pending_requests']) ||
+          canAccessSubCollectionParentBranch(clusterCode, col, docId, m));
+    }
+
+    function canDeleteErpSubCollection(clusterCode, col, docId) {
+      let m = resolveMember(clusterCode);
+      return isNonAnonymousAuth() && ('active' in m) && m.active == true && ('roleKey' in m) &&
+        isValidRoleKey(m.roleKey) &&
+        !isImmutableAuditCollection(col) &&
+        !isAppendOnlyMovementCollection(col) &&
+        !isImmutableJournalLineCollection(col) &&
+        !isImmutableFinancialLedgerCollection(col) &&
+        !isIdempotencyCollection(col) &&
+        (!(col in ['user_accounts', 'pending_requests', 'lab_formula_versions', 'raw_material_price_history']) || isMemberAdmin(m)) &&
+        (!isLabSecretCollection(col) || isMemberAdmin(m) || (isMemberManager(m) && !isLabSecretDenied(m))) &&
+        canDeleteErpCollection(clusterCode, col) &&
+        (isLabCollection(col) || (col in ['user_accounts', 'pending_requests']) ||
+          canAccessSubCollectionParentBranch(clusterCode, col, docId, m));
+    }
+
     match /erp_clusters/{clusterCode}/{collectionName}/{docId}/{subCollection}/{subDocId} {
       allow get, list: if isNonAnonymousAuth() &&
         isValidId(clusterCode) &&
         clusterCode != 'PMP-ERP-V16-CLUSTER' &&
         isAllowedErpCollection(collectionName) &&
         isValidId(docId) &&
-        isActiveClusterMember(clusterCode);
+        isValidId(subCollection) &&
+        canReadErpSubCollection(clusterCode, collectionName, docId);
 
       allow create: if isNonAnonymousAuth() &&
         isValidId(clusterCode) &&
         clusterCode != 'PMP-ERP-V16-CLUSTER' &&
         isAllowedErpCollection(collectionName) &&
         isValidId(docId) &&
+        isValidId(subCollection) &&
         isValidId(subDocId) &&
         isReasonablePayload() &&
-        canCreateErpCollection(clusterCode, collectionName);
+        canCreateErpSubCollection(clusterCode, collectionName, docId);
 
-      allow update, delete: if isNonAnonymousAuth() &&
+      allow update: if isNonAnonymousAuth() &&
         isValidId(clusterCode) &&
         clusterCode != 'PMP-ERP-V16-CLUSTER' &&
         isAllowedErpCollection(collectionName) &&
-        !isImmutableAuditCollection(collectionName) &&
-        !isAppendOnlyMovementCollection(collectionName) &&
-        !isImmutableJournalLineCollection(collectionName) &&
-        !isImmutableFinancialLedgerCollection(collectionName) &&
-        !isIdempotencyCollection(collectionName) &&
         isValidId(docId) &&
+        isValidId(subCollection) &&
         isValidId(subDocId) &&
         isReasonablePayload() &&
-        canDeleteErpCollection(clusterCode, collectionName);
+        canUpdateErpSubCollection(clusterCode, collectionName, docId);
+
+      allow delete: if isNonAnonymousAuth() &&
+        isValidId(clusterCode) &&
+        clusterCode != 'PMP-ERP-V16-CLUSTER' &&
+        isAllowedErpCollection(collectionName) &&
+        isValidId(docId) &&
+        isValidId(subCollection) &&
+        isValidId(subDocId) &&
+        canDeleteErpSubCollection(clusterCode, collectionName, docId);
     }
   }
 }

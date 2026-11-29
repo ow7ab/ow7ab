@@ -7612,11 +7612,32 @@ class CloudErpSyncRepository(
                     }
                     tombBatch.commit().await()
 
-                    val delBatch = firestore.batch()
+                    val revNow = System.currentTimeMillis()
+                    val revBatch = firestore.batch()
+                    var revCount = 0
                     chunk.forEach { doc ->
-                        delBatch.delete(doc.reference)
+                        val origStatus = doc.safeString("status")?.trim().orEmpty()
+                        if (!com.example.util.TreasuryBalanceNormalizer.isCancelledOrReversedStatus(origStatus)) {
+                            val docRefVal = doc.safeString("reference")?.trim().orEmpty().ifBlank { doc.id }
+                            revBatch.set(
+                                doc.reference,
+                                mapOf(
+                                    "status" to "reversed",
+                                    "reversedByRef" to "REV-RESET-$docRefVal".take(160),
+                                    "reversalReason" to "تصفير معتمد لحركات خزنة $cleanBox".take(500),
+                                    "reversedAt" to revNow,
+                                    "updatedAt" to revNow,
+                                    "serverUpdatedBy" to actor.take(128),
+                                    "serverUpdatedAt" to FieldValue.serverTimestamp()
+                                ),
+                                SetOptions.merge()
+                            )
+                            revCount++
+                        }
                     }
-                    delBatch.commit().await()
+                    if (revCount > 0) {
+                        revBatch.commit().await()
+                    }
                 }
             }
 

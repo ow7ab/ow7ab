@@ -27,8 +27,7 @@ object BiometricAuthManager {
     fun isBiometricAvailable(context: Context): Boolean {
         val biometricManager = BiometricManager.from(context)
         val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
-            BiometricManager.Authenticators.BIOMETRIC_WEAK or
-            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            BiometricManager.Authenticators.BIOMETRIC_WEAK
 
         return when (biometricManager.canAuthenticate(authenticators)) {
             BiometricManager.BIOMETRIC_SUCCESS -> true
@@ -112,6 +111,16 @@ object BiometricAuthManager {
             return
         }
 
+        // Verify account lockout status before invoking biometric hardware prompt
+        val lockoutIdentity = activeCode.ifBlank { boundUser?.userCode.orEmpty() }
+        if (lockoutIdentity.isNotBlank()) {
+            val lockCheck = AuthSecurityManager.checkLoginAllowed(activity, lockoutIdentity)
+            if (!lockCheck.allowed) {
+                onError(lockCheck.message)
+                return
+            }
+        }
+
         val executor = ContextCompat.getMainExecutor(activity)
         val prompt = BiometricPrompt(
             activity,
@@ -143,6 +152,10 @@ object BiometricAuthManager {
         val promptInfo = BiometricPrompt.PromptInfo.Builder()
             .setTitle(title)
             .setSubtitle(subtitle)
+            .setAllowedAuthenticators(
+                BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                    BiometricManager.Authenticators.BIOMETRIC_WEAK
+            )
             .setNegativeButtonText(negativeButtonText)
             .setConfirmationRequired(false)
             .build()

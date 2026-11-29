@@ -249,6 +249,12 @@ object UpdateNotificationHelper {
                 .setContentIntent(pendingIntent)
                 .build()
 
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                return@runCatching
+            }
             NotificationManagerCompat.from(appContext).notify(NOTIFICATION_ID, notification)
             DeveloperUpdateLogger.info("Notification", "Dispatched update notification for v$versionName (code=$versionCode)")
         }.onFailure { err ->

@@ -1273,6 +1273,15 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
         guardKey: String = "treasury_movement",
         onComplete: ((Boolean) -> Unit)? = null
     ) {
+        if (!validateBackendAction(
+                module = com.example.util.EnterpriseRbacManager.PermissionTokens.MODULE_TREASURY,
+                action = com.example.util.ErpActionPermission.CREATE,
+                operationLabel = "تسجيل حركة مالية"
+            )
+        ) {
+            onComplete?.invoke(false)
+            return
+        }
         val autoRef = reference.trim().ifBlank { "REC-${System.currentTimeMillis() % 1000000}" }
         val opType = if (direction == "وارد") {
             com.example.util.IdempotencyOperationType.RECEIPT_VOUCHER
@@ -1378,6 +1387,15 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
         guardKey: String = "treasury_transfer",
         onComplete: ((Boolean) -> Unit)? = null
     ) {
+        if (!validateBackendAction(
+                module = com.example.util.EnterpriseRbacManager.PermissionTokens.MODULE_TRANSFERS,
+                action = com.example.util.ErpActionPermission.CREATE,
+                operationLabel = "تحويل بين الخزن"
+            )
+        ) {
+            onComplete?.invoke(false)
+            return
+        }
         val autoRef = reference.trim().ifBlank { "TRF-${System.currentTimeMillis() % 1000000}" }
         launchGuardedTransaction(
             guardKey = guardKey,
@@ -1490,6 +1508,15 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
         guardKey: String = "delete_movement_$id",
         onComplete: ((Boolean) -> Unit)? = null
     ) {
+        if (!validateBackendAction(
+                module = com.example.util.EnterpriseRbacManager.PermissionTokens.MODULE_TREASURY,
+                action = com.example.util.ErpActionPermission.DELETE,
+                operationLabel = "حذف حركة مالية"
+            )
+        ) {
+            onComplete?.invoke(false)
+            return
+        }
         launchGuardedTransaction(
             guardKey = guardKey,
             operationType = com.example.util.IdempotencyOperationType.DELETE,
@@ -1533,6 +1560,15 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
         guardKey: String = "customer_payment_$customerId",
         onComplete: ((Boolean) -> Unit)? = null
     ) {
+        if (!validateBackendAction(
+                module = com.example.util.EnterpriseRbacManager.PermissionTokens.MODULE_CUSTOMERS,
+                action = com.example.util.ErpActionPermission.CREATE,
+                operationLabel = "سداد دفعة العميل"
+            )
+        ) {
+            onComplete?.invoke(false)
+            return
+        }
         launchGuardedTransaction(
             guardKey = guardKey,
             operationType = com.example.util.IdempotencyOperationType.RECEIPT_VOUCHER,
@@ -1564,6 +1600,15 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
         guardKey: String = "reset_cashbox_$cashboxName",
         onComplete: ((Boolean) -> Unit)? = null
     ) {
+        if (!validateBackendAction(
+                module = com.example.util.EnterpriseRbacManager.PermissionTokens.MODULE_TREASURY,
+                action = com.example.util.ErpActionPermission.DELETE,
+                operationLabel = "تصفير الخزنة"
+            )
+        ) {
+            onComplete?.invoke(false)
+            return
+        }
         launchGuardedTransaction(
             guardKey = guardKey,
             operationType = com.example.util.IdempotencyOperationType.DELETE,
@@ -1732,6 +1777,15 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
         guardKey: String = "create_invoice",
         onComplete: ((Boolean) -> Unit)? = null
     ) {
+        if (!validateBackendAction(
+                module = com.example.util.EnterpriseRbacManager.PermissionTokens.MODULE_SALES,
+                action = com.example.util.ErpActionPermission.CREATE,
+                operationLabel = "إصدار فاتورة مبيعات"
+            )
+        ) {
+            onComplete?.invoke(false)
+            return
+        }
         val previewDocRef = "INV-CUST-$customerId-${items.sumOf { it.lineTotal }.toLong()}"
         launchGuardedTransaction(
             guardKey = guardKey,
@@ -1787,6 +1841,15 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
         guardKey: String = "pay_invoice_$invoiceId",
         onComplete: ((Boolean) -> Unit)? = null
     ) {
+        if (!validateBackendAction(
+                module = com.example.util.EnterpriseRbacManager.PermissionTokens.MODULE_SALES,
+                action = com.example.util.ErpActionPermission.CREATE,
+                operationLabel = "سداد فاتورة مبيعات"
+            )
+        ) {
+            onComplete?.invoke(false)
+            return
+        }
         val docRef = invoiceNo.ifBlank { "INV-$invoiceId" }
         launchGuardedTransaction(
             guardKey = guardKey,
@@ -1876,6 +1939,15 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
         guardKey: String = "cancel_invoice_$invoiceId",
         onComplete: ((Boolean) -> Unit)? = null
     ) {
+        if (!validateBackendAction(
+                module = com.example.util.EnterpriseRbacManager.PermissionTokens.MODULE_SALES,
+                action = com.example.util.ErpActionPermission.EDIT,
+                operationLabel = "إلغاء فاتورة"
+            )
+        ) {
+            onComplete?.invoke(false)
+            return
+        }
         launchGuardedTransaction(
             guardKey = guardKey,
             operationType = com.example.util.IdempotencyOperationType.UPDATE,
@@ -2660,6 +2732,66 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
 
     fun switchActiveUser(userId: Long, pinInput: String? = null) {
         viewModelScope.launch {
+            val app = getApplication<Application>()
+            val targetUser = repository.getDao().getUserById(userId)
+            if (targetUser == null) {
+                postMessage("الحساب غير موجود", isError = true)
+                return@launch
+            }
+
+            val isSameAuthenticatedUserRefresh = pinInput == null &&
+                isSessionAuthenticated.value &&
+                currentUser.value?.id == userId
+            if (pinInput == null && !isSameAuthenticatedUserRefresh) {
+                postMessage("يرجى إدخال رمز الدخول (PIN) لتبديل الحساب", isError = true)
+                return@launch
+            }
+
+            val lockIdentity = targetUser.userCode.ifBlank { targetUser.username }
+            if (pinInput != null) {
+                val lockout = com.example.util.AuthSecurityManager.checkLoginAllowed(app, lockIdentity)
+                if (lockout.isLocked) {
+                    postMessage(lockout.message, isError = true)
+                    return@launch
+                }
+            }
+
+            val deviceId = com.example.util.BiometricPreferenceManager.getDeviceIdentifier(app)
+            if (com.example.util.AuthSecurityManager.isDeviceRevokedForUser(app, targetUser.userCode, deviceId)) {
+                postMessage(
+                    "هذا الجهاز تم إبطاله أمنياً للحساب (${targetUser.fullName}). يرجى استعادته من إعدادات الأمان أولاً.",
+                    isError = true
+                )
+                return@launch
+            }
+
+            if (pinInput != null) {
+                val credCheck = repository.authenticateUserCredentials(
+                    targetUser.username.ifBlank { targetUser.userCode },
+                    com.example.util.PasswordSecurityUtil.normalizeDigitsAndControlChars(pinInput)
+                )
+                if (credCheck.isFailure) {
+                    val failResult = com.example.util.AuthSecurityManager.recordFailedLoginAttempt(
+                        context = app,
+                        identity = lockIdentity,
+                        authMethod = "ACCOUNT_SWITCH_PIN",
+                        reason = "رمز PIN غير صحيح أثناء تبديل الحساب"
+                    )
+                    postMessage(
+                        if (failResult.isLocked) failResult.message else "رمز الدخول (PIN) غير صحيح للحساب ${targetUser.fullName}",
+                        isError = true
+                    )
+                    return@launch
+                }
+                if (com.example.util.AuthSecurityManager.isTwoFactorRequiredForLogin(app, targetUser.userCode, deviceId)) {
+                    com.example.util.AuthSecurityManager.clearFailedLoginAttempts(app, lockIdentity)
+                    twoFactorPendingUser.value = credCheck.getOrThrow()
+                    isSessionAuthenticated.value = false
+                    postMessage("يرجى إدخال رمز المصادقة الثنائية (2FA) لإكمال التبديل إلى ${targetUser.fullName}.")
+                    return@launch
+                }
+            }
+
             val res = repository.switchActiveUser(userId, pinInput)
             res.onSuccess { user ->
                 com.example.util.UserSessionManager.suppressDestructiveResetOnSwitch = true

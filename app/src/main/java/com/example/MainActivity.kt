@@ -158,32 +158,41 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private class PmpSafeExceptionHandler(
+        private val previousHandler: Thread.UncaughtExceptionHandler?,
+        private val onBackgroundException: (Throwable) -> Unit
+    ) : Thread.UncaughtExceptionHandler {
+        override fun uncaughtException(thread: Thread, throwable: Throwable) {
+            runCatching {
+                android.util.Log.e(
+                    "PmpCrashGuard",
+                    "Caught unhandled exception on thread ${thread.name}: ${throwable.message}",
+                    throwable
+                )
+            }
+            val isMainThread = android.os.Looper.getMainLooper()?.thread === thread
+            // Only contain non-fatal Exceptions on worker threads; never swallow JVM Errors (e.g. OOM) or main-thread crashes
+            if (!isMainThread && throwable is Exception) {
+                runCatching { onBackgroundException(throwable) }
+                return
+            }
+            previousHandler?.uncaughtException(thread, throwable)
+        }
+    }
+
     private fun installDefensiveUncaughtExceptionHandler() {
         val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
-        if (previousHandler?.javaClass?.name?.contains("PmpSafeExceptionHandler") == true) return
+        if (previousHandler is PmpSafeExceptionHandler ||
+            previousHandler?.javaClass?.name?.contains("PmpSafeExceptionHandler") == true
+        ) {
+            return
+        }
         Thread.setDefaultUncaughtExceptionHandler(
-            object : Thread.UncaughtExceptionHandler {
-                override fun uncaughtException(thread: Thread, throwable: Throwable) {
-                    runCatching {
-                        android.util.Log.e(
-                            "PmpCrashGuard",
-                            "Caught unhandled exception on thread ${thread.name}: ${throwable.message}",
-                            throwable
-                        )
-                    }
-                    val isMainThread = android.os.Looper.getMainLooper()?.thread === thread
-                    if (!isMainThread) {
-                        // Prevent transient background sync/network/Firebase worker thread exceptions from killing the app process
-                        runCatching {
-                            viewModel.postMessage(
-                                "تنبيه تقني: تم احتواء خطأ خلفي طارئ دون إيقاف التطبيق (${throwable.javaClass.simpleName})",
-                                isError = true
-                            )
-                        }
-                        return
-                    }
-                    previousHandler?.uncaughtException(thread, throwable)
-                }
+            PmpSafeExceptionHandler(previousHandler) { throwable ->
+                viewModel.postMessage(
+                    "تنبيه تقني: تم احتواء خطأ خلفي طارئ دون إيقاف التطبيق (${throwable.javaClass.simpleName})",
+                    isError = true
+                )
             }
         )
     }
