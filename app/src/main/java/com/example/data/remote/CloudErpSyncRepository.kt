@@ -509,7 +509,16 @@ class CloudErpSyncRepository(
                 is String -> raw
                 is Number -> raw.toString()
                 is Boolean -> raw.toString()
-                is com.google.firebase.Timestamp -> raw.toDate().toInstant().toString()
+                is com.google.firebase.Timestamp -> {
+                    val date = raw.toDate()
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                        date.toInstant().toString()
+                    } else {
+                        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                            timeZone = java.util.TimeZone.getTimeZone("UTC")
+                        }.format(date)
+                    }
+                }
                 else -> getString(field)
             }
         }.getOrNull()

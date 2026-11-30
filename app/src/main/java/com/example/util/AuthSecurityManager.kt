@@ -8,7 +8,6 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.example.R
 import com.example.data.local.UserAccountEntity
-import java.util.Base64
 import java.util.Locale
 import java.util.UUID
 
@@ -179,13 +178,52 @@ object AuthSecurityManager {
     }
 
     private fun enc(value: String): String {
-        return Base64.getUrlEncoder().withoutPadding().encodeToString(value.toByteArray(Charsets.UTF_8))
+        val input = value.toByteArray(Charsets.UTF_8)
+        if (input.isEmpty()) return ""
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        val out = StringBuilder(((input.size + 2) / 3) * 4)
+        var i = 0
+        while (i < input.size) {
+            val b0 = input[i].toInt() and 0xFF
+            val hasB1 = i + 1 < input.size
+            val hasB2 = i + 2 < input.size
+            val b1 = if (hasB1) input[i + 1].toInt() and 0xFF else 0
+            val b2 = if (hasB2) input[i + 2].toInt() and 0xFF else 0
+            val triple = (b0 shl 16) or (b1 shl 8) or b2
+            out.append(alphabet[(triple ushr 18) and 0x3F])
+            out.append(alphabet[(triple ushr 12) and 0x3F])
+            if (hasB1) out.append(alphabet[(triple ushr 6) and 0x3F])
+            if (hasB2) out.append(alphabet[triple and 0x3F])
+            i += 3
+        }
+        return out.toString()
     }
 
     private fun dec(encoded: String): String {
         if (encoded.isEmpty()) return ""
         return runCatching {
-            String(Base64.getUrlDecoder().decode(encoded), Charsets.UTF_8)
+            val clean = encoded.trimEnd('=')
+            val bytes = ArrayList<Byte>((clean.length * 3) / 4)
+            var buffer = 0
+            var bitsCollected = 0
+            for (ch in clean) {
+                if (ch.isWhitespace()) continue
+                val code = when (ch) {
+                    in 'A'..'Z' -> ch.code - 'A'.code
+                    in 'a'..'z' -> ch.code - 'a'.code + 26
+                    in '0'..'9' -> ch.code - '0'.code + 52
+                    '-', '+' -> 62
+                    '_', '/' -> 63
+                    else -> return@runCatching ""
+                }
+                buffer = (buffer shl 6) or code
+                bitsCollected += 6
+                if (bitsCollected >= 8) {
+                    bitsCollected -= 8
+                    bytes.add(((buffer ushr bitsCollected) and 0xFF).toByte())
+                }
+            }
+            String(bytes.toByteArray(), Charsets.UTF_8)
         }.getOrDefault("")
     }
 
