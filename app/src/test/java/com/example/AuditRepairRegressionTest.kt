@@ -62,7 +62,7 @@ class AuditRepairRegressionTest {
     }
 
     @Test
-    fun `bindFirebaseUserSession prevents cross-domain username collision hijack`() = runBlocking {
+    fun `bindFirebaseUserSession prevents cross-domain username collision hijack`(): Unit = runBlocking {
         val database = createInMemoryDb()
         val dao = database.pmpDao()
         val repo = PmpRepository(dao, database)
@@ -124,7 +124,7 @@ class AuditRepairRegressionTest {
     }
 
     @Test
-    fun `recordCustomerPayment and recordInvoicePayment enforce strict currency isolation`() = runBlocking {
+    fun `recordCustomerPayment and recordInvoicePayment enforce strict currency isolation`(): Unit = runBlocking {
         val database = createInMemoryDb()
         val dao = database.pmpDao()
         val repo = PmpRepository(dao, database)
@@ -188,7 +188,7 @@ class AuditRepairRegressionTest {
     }
 
     @Test
-    fun `resetCashboxBalance reverses movements and balances GL without hard deleting records`() = runBlocking {
+    fun `resetCashboxBalance reverses movements and balances GL without hard deleting records`(): Unit = runBlocking {
         val database = createInMemoryDb()
         val dao = database.pmpDao()
         val accDao = database.erpAccountingDao()
@@ -320,7 +320,7 @@ class AuditRepairRegressionTest {
     }
 
     @Test
-    fun `databaseBackupManager encrypts sensitive credentials with AES-GCM and keeps legacy compatibility`() = runBlocking {
+    fun `databaseBackupManager encrypts sensitive credentials with AES-GCM and keeps legacy compatibility`(): Unit = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val backupFile = File(context.filesDir, "pmp_erp_persistent_backup.json")
         backupFile.delete()
@@ -433,6 +433,6 @@ class AuditRepairRegressionTest {
         assertEquals("LEGACY-TOKEN-55", restoredLegacy.serverSyncToken)
         assertEquals("legacy@pmp-paints.com", restoredLegacy.phoneOrEmail)
 
-        backupFile.delete()
+        assertTrue(backupFile.delete() || !backupFile.exists())
     }
 }
