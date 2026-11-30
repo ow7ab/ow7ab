@@ -115,8 +115,8 @@ object BiometricAuthManager {
         val lockoutIdentity = activeCode.ifBlank { boundUser?.userCode.orEmpty() }
         if (lockoutIdentity.isNotBlank()) {
             val lockCheck = AuthSecurityManager.checkLoginAllowed(activity, lockoutIdentity)
-            if (!lockCheck.allowed) {
-                onError(lockCheck.message)
+            if (lockCheck.isLockedOut) {
+                onError(lockCheck.messageAr.ifBlank { "تم قفل تسجيل الدخول مؤقتاً لهذا الحساب. يرجى الانتظار أو المحاولة لاحقاً." })
                 return
             }
         }
