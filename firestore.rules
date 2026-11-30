@@ -175,8 +175,9 @@ service cloud.firestore {
     }
 
     function resolveMember(clusterCode) {
-      return exists(memberPath(clusterCode, request.auth.uid))
-        ? get(memberPath(clusterCode, request.auth.uid)).data
+      let p = memberPath(clusterCode, request.auth.uid);
+      return exists(p)
+        ? get(p).data
         : (hasTokenRoleClaimTrusted(clusterCode)
             ? {'roleKey': request.auth.token.roleKey, 'branch': 'ALL', 'active': true, 'userCode': '', 'permissions': ''}
             : {'roleKey': 'NONE', 'branch': '', 'active': false, 'userCode': '', 'permissions': ''});
@@ -227,9 +228,16 @@ service cloud.firestore {
     function canMemberAccessBranch(m, branchVal) {
       return isMemberAdmin(m) ||
         !('branch' in m) ||
+        branchVal == m.branch ||
         isGlobalBranchValue(m.branch) ||
-        isGlobalBranchValue(branchVal) ||
-        branchVal == m.branch;
+        isGlobalBranchValue(branchVal);
+    }
+
+    function canMemberUpdateBranch(m, oldData, newData) {
+      return (!('branch' in oldData) || canMemberAccessBranch(m, oldData.branch)) &&
+        (!('branch' in newData) ||
+          (('branch' in oldData) && newData.branch == oldData.branch) ||
+          canMemberAccessBranch(m, newData.branch));
     }
 
     function canReadBranchDoc(clusterCode) {
@@ -252,8 +260,7 @@ service cloud.firestore {
     function canUpdateBranchDoc(clusterCode) {
       let m = resolveMember(clusterCode);
       return isActiveMember(m) &&
-        (!('branch' in request.resource.data) || canMemberAccessBranch(m, request.resource.data.branch)) &&
-        (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch));
+        canMemberUpdateBranch(m, resource.data, request.resource.data);
     }
 
     function canDeleteAdminOrMgrBranchDoc(clusterCode) {
@@ -894,31 +901,24 @@ service cloud.firestore {
     }
 
     function matchesMemberIdentity(m, val) {
-      let uc = m.get('userCode', '');
-      let un = m.get('username', '');
-      let fn = m.get('fullName', '');
-      let em = m.get('email', '');
       return val is string && val.size() > 0 && (
         val == request.auth.uid ||
-        (uc is string && uc.size() > 0 && val == uc) ||
-        (un is string && un.size() > 0 && val.lower() == un.lower()) ||
-        (fn is string && fn.size() > 0 && val == fn) ||
-        (em is string && em.size() > 0 && val.lower() == em.lower())
+        (('userCode' in m) && val == m.userCode) ||
+        (('username' in m) && m.username is string && val.lower() == m.username.lower()) ||
+        (('fullName' in m) && val == m.fullName) ||
+        (('email' in m) && m.email is string && val.lower() == m.email.lower())
       );
     }
 
     function isTaskOrChecklistActor(m, res) {
       let hasAssigneeUid = ('assigneeUid' in res) && res.assigneeUid is string && res.assigneeUid.size() > 0;
       let hasAssigneeUsername = ('assigneeUsername' in res) && res.assigneeUsername is string && res.assigneeUsername.size() > 0;
-      let isSpecificallyAssigned = hasAssigneeUid || hasAssigneeUsername;
-      let matchesAssignee =
-        (hasAssigneeUid && res.assigneeUid == request.auth.uid) ||
-        (hasAssigneeUsername && matchesMemberIdentity(m, res.assigneeUsername));
-      let matchesCreator =
+      return (hasAssigneeUid && res.assigneeUid == request.auth.uid) ||
+        (hasAssigneeUsername && matchesMemberIdentity(m, res.assigneeUsername)) ||
         (('createdByUid' in res) && res.createdByUid is string && res.createdByUid == request.auth.uid) ||
         (('createdBy' in res) && matchesMemberIdentity(m, res.createdBy)) ||
-        (('assignedBy' in res) && matchesMemberIdentity(m, res.assignedBy));
-      return matchesAssignee || matchesCreator || !isSpecificallyAssigned;
+        (('assignedBy' in res) && matchesMemberIdentity(m, res.assignedBy)) ||
+        (!hasAssigneeUid && !hasAssigneeUsername);
     }
 
     function isSelfOrUnassignedTaskCreate(m, d) {
@@ -978,34 +978,28 @@ service cloud.firestore {
         (col in ['inventory_movements', 'accounting_accounts'] && m.roleKey in ['MANAGER', 'ACCOUNTANT']) ||
         (col == 'cashboxes' &&
           m.roleKey in ['MANAGER', 'ACCOUNTANT', 'DEPUTY_ACCOUNTANT'] &&
-          (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
-          (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch))) ||
+          canMemberUpdateBranch(m, resource.data, d)) ||
         (col in ['movements', 'transfers', 'invoice_payments', 'daily_closings', 'seqaofa_entries'] &&
           isTreasuryAuthorized(m) &&
-          (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
-          (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch))) ||
+          canMemberUpdateBranch(m, resource.data, d)) ||
         (col in ['financial_budgets', 'employee_rewards'] &&
           m.roleKey in ['MANAGER', 'ACCOUNTANT'] &&
-          (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
-          (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch))) ||
+          canMemberUpdateBranch(m, resource.data, d)) ||
         (col == 'daily_checklists' &&
           (m.roleKey == 'MANAGER' || (
-            isTaskOrChecklistActor(m, resource.data) &&
-            d.diff(resource.data).affectedKeys().hasOnly(['completed', 'completedAt', 'note', 'updatedAt', 'serverUpdatedAt', 'serverUpdatedBy'])
+            d.diff(resource.data).affectedKeys().hasOnly(['completed', 'completedAt', 'note', 'updatedAt', 'serverUpdatedAt', 'serverUpdatedBy']) &&
+            isTaskOrChecklistActor(m, resource.data)
           )) &&
-          (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
-          (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch))) ||
+          canMemberUpdateBranch(m, resource.data, d)) ||
         (col == 'employee_tasks' &&
           (m.roleKey == 'MANAGER' || (
-            isTaskOrChecklistActor(m, resource.data) &&
-            d.diff(resource.data).affectedKeys().hasOnly(['status', 'completionPercent', 'achievedValue', 'hasDeviation', 'notes', 'updatedAt', 'serverUpdatedAt', 'serverUpdatedBy'])
+            d.diff(resource.data).affectedKeys().hasOnly(['status', 'completionPercent', 'achievedValue', 'hasDeviation', 'notes', 'updatedAt', 'serverUpdatedAt', 'serverUpdatedBy']) &&
+            isTaskOrChecklistActor(m, resource.data)
           )) &&
-          (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
-          (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch))) ||
+          canMemberUpdateBranch(m, resource.data, d)) ||
         (!(col in ['system_metadata', 'system_config', 'app_updates', 'config', 'deleted_records', 'deleted_users', 'journal_entries', 'inventory_movements', 'accounting_accounts', 'cashboxes', 'movements', 'transfers', 'invoice_payments', 'daily_closings', 'seqaofa_entries', 'financial_budgets', 'employee_rewards', 'daily_checklists', 'employee_tasks']) &&
           (m.roleKey in ['MANAGER', 'ACCOUNTANT', 'DEPUTY_ACCOUNTANT'] || !(col in ['warehouses', 'products', 'packaging_rules'])) &&
-          (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
-          (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch)))
+          canMemberUpdateBranch(m, resource.data, d))
       );
     }
 
@@ -1260,28 +1254,40 @@ service cloud.firestore {
       );
     }
 
+    function isValidUserAccountSelfUpdate(d) {
+      return isReasonablePayload() &&
+        optStr(d, 'fullName', 160) &&
+        optStr(d, 'phoneOrEmail', 160) &&
+        optStr(d, 'pinOrPassword', 256) &&
+        optStr(d, 'serverSyncToken', 160) &&
+        optStr(d, 'deviceId', 160);
+    }
+
     function functionUpdateUserAccount(clusterCode) {
       let m = resolveMember(clusterCode);
       let d = request.resource.data;
       let isSelf = (
         (('linkedUid' in resource.data) && resource.data.linkedUid == request.auth.uid) ||
         (('remoteServerId' in resource.data) && resource.data.remoteServerId == request.auth.uid) ||
-        (('userCode' in m) && (m.userCode is string) && m.userCode != '' && ('userCode' in resource.data) && resource.data.userCode == m.userCode)
+        (('userCode' in m) && (m.userCode is string) && m.userCode.size() > 0 && ('userCode' in resource.data) && resource.data.userCode == m.userCode)
       );
       return isActiveMember(m) && (
-        (m.roleKey == 'ADMIN' && (!isSelf || (('active' in d) && d.active == true))) ||
+        (m.roleKey == 'ADMIN' &&
+          (!isSelf || (('active' in d) && d.active == true)) &&
+          isValidUserAccountDoc(d)) ||
         (isSelf && m.roleKey in ['MANAGER', 'ACCOUNTANT', 'DEPUTY_ACCOUNTANT', 'EMPLOYEE'] &&
-          d.diff(resource.data).affectedKeys().hasOnly(['fullName', 'phoneOrEmail', 'pinOrPassword', 'serverSyncToken', 'lastLoginAt', 'deviceId', 'updatedAt', 'serverUpdatedAt'])) ||
+          d.diff(resource.data).affectedKeys().hasOnly(['fullName', 'phoneOrEmail', 'pinOrPassword', 'serverSyncToken', 'lastLoginAt', 'deviceId', 'updatedAt', 'serverUpdatedAt']) &&
+          isValidUserAccountSelfUpdate(d)) ||
         (m.roleKey == 'MANAGER' && !isSelf &&
-          (!('userCode' in resource.data) || !(resource.data.userCode in ['USR-ADMIN', 'USR-HQ-001'])) &&
-          (!('username' in resource.data) || !(resource.data.username is string) || resource.data.username.lower() != 'admin') &&
-          (!('userCode' in d) || !(d.userCode in ['USR-ADMIN', 'USR-HQ-001'])) &&
-          (!('username' in d) || !(d.username is string) || d.username.lower() != 'admin') &&
-          (!('role' in resource.data) || !isPrivilegedArabicOrEnRole(resource.data.role)) &&
-          (!('role' in d) || !isPrivilegedArabicOrEnRole(d.role)) &&
           !hasForbiddenAdminPermissions(d) &&
-          (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch)) &&
-          (!('branch' in d) || canMemberAccessBranch(m, d.branch)))
+          canMemberUpdateBranch(m, resource.data, d) &&
+          (!('userCode' in resource.data) || !(resource.data.userCode in ['USR-ADMIN', 'USR-HQ-001'])) &&
+          (!('userCode' in d) || (('userCode' in resource.data) && d.userCode == resource.data.userCode) || !(d.userCode in ['USR-ADMIN', 'USR-HQ-001'])) &&
+          (!('username' in resource.data) || !(resource.data.username is string) || resource.data.username.lower() != 'admin') &&
+          (!('username' in d) || (('username' in resource.data) && d.username == resource.data.username) || !(d.username is string) || d.username.lower() != 'admin') &&
+          (!('role' in resource.data) || !isPrivilegedArabicOrEnRole(resource.data.role)) &&
+          (!('role' in d) || (('role' in resource.data) && d.role == resource.data.role) || !isPrivilegedArabicOrEnRole(d.role)) &&
+          isValidUserAccountDoc(d))
       );
     }
 
@@ -1301,7 +1307,7 @@ service cloud.firestore {
       allow create: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
         isValidUserAccountDoc(request.resource.data) && canCreateUserAccount(clusterCode);
       allow update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
-        isValidUserAccountDoc(request.resource.data) && functionUpdateUserAccount(clusterCode);
+        functionUpdateUserAccount(clusterCode);
       allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
         resource != null &&
         (!('userCode' in resource.data) || !(resource.data.userCode in ['USR-ADMIN', 'USR-HQ-001'])) &&
@@ -1472,16 +1478,16 @@ service cloud.firestore {
     function canUpdateTreasuryBranchDoc(clusterCode) {
       let m = resolveMember(clusterCode);
       return isActiveMember(m) && isTreasuryAuthorized(m) &&
-        (!('branch' in request.resource.data) || canMemberAccessBranch(m, request.resource.data.branch)) &&
-        (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch));
+        canMemberUpdateBranch(m, resource.data, request.resource.data);
     }
 
     function canWriteFinancialMgrAccBranchDoc(clusterCode, isUpdate) {
       let m = resolveMember(clusterCode);
       return isActiveMember(m) &&
         m.roleKey in ['ADMIN', 'MANAGER', 'ACCOUNTANT'] &&
-        (!('branch' in request.resource.data) || canMemberAccessBranch(m, request.resource.data.branch)) &&
-        (!isUpdate || !('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch));
+        (isUpdate
+          ? canMemberUpdateBranch(m, resource.data, request.resource.data)
+          : (!('branch' in request.resource.data) || canMemberAccessBranch(m, request.resource.data.branch)));
     }
 
     match /erp_clusters/{clusterCode}/invoices/{docId} {
@@ -1548,16 +1554,27 @@ service cloud.firestore {
     }
 
     // 8e-ops. Dedicated Low-Expression Rules for Factory, Logistics, Checklists, Tasks & Tombstones
+    function isValidDailyChecklistActorUpdate(d) {
+      return isReasonablePayload() &&
+        (!('completed' in d) || d.completed is bool) &&
+        optNullableNonNegNum(d, 'completedAt') &&
+        optStr(d, 'note', 2000) &&
+        optStr(d, 'serverUpdatedBy', 128);
+    }
+
     function canUpdateDailyChecklist(clusterCode) {
       let m = resolveMember(clusterCode);
       let d = request.resource.data;
       return isActiveMember(m) && (
-        m.roleKey in ['ADMIN', 'MANAGER'] || (
+        (m.roleKey == 'ADMIN' && isValidDailyChecklistDoc(d)) ||
+        (m.roleKey == 'MANAGER' &&
+          canMemberUpdateBranch(m, resource.data, d) &&
+          isValidDailyChecklistDoc(d)) ||
+        (d.diff(resource.data).affectedKeys().hasOnly(['completed', 'completedAt', 'note', 'updatedAt', 'serverUpdatedAt', 'serverUpdatedBy']) &&
+          canMemberUpdateBranch(m, resource.data, d) &&
           isTaskOrChecklistActor(m, resource.data) &&
-          d.diff(resource.data).affectedKeys().hasOnly(['completed', 'completedAt', 'note', 'updatedAt', 'serverUpdatedAt', 'serverUpdatedBy'])
-        )
-      ) && (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
-        (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch));
+          isValidDailyChecklistActorUpdate(d))
+      );
     }
 
     function canCreateEmployeeTask(clusterCode) {
@@ -1569,16 +1586,29 @@ service cloud.firestore {
       ) && (!('branch' in d) || canMemberAccessBranch(m, d.branch));
     }
 
+    function isValidEmployeeTaskActorUpdate(d) {
+      return isReasonablePayload() &&
+        (!('status' in d) || d.status in ['لم يبدأ', 'قيد الانتظار', 'جاري', 'مكتمل', 'متأخر']) &&
+        optPct(d, 'completionPercent') &&
+        optStr(d, 'achievedValue', 200) &&
+        (!('hasDeviation' in d) || d.hasDeviation is bool) &&
+        optStr(d, 'notes', 2000) &&
+        optStr(d, 'serverUpdatedBy', 128);
+    }
+
     function canUpdateEmployeeTask(clusterCode) {
       let m = resolveMember(clusterCode);
       let d = request.resource.data;
       return isActiveMember(m) && (
-        m.roleKey in ['ADMIN', 'MANAGER'] || (
+        (m.roleKey == 'ADMIN' && isValidEmployeeTaskDoc(d)) ||
+        (m.roleKey == 'MANAGER' &&
+          canMemberUpdateBranch(m, resource.data, d) &&
+          isValidEmployeeTaskDoc(d)) ||
+        (d.diff(resource.data).affectedKeys().hasOnly(['status', 'completionPercent', 'achievedValue', 'hasDeviation', 'notes', 'updatedAt', 'serverUpdatedAt', 'serverUpdatedBy']) &&
+          canMemberUpdateBranch(m, resource.data, d) &&
           isTaskOrChecklistActor(m, resource.data) &&
-          d.diff(resource.data).affectedKeys().hasOnly(['status', 'completionPercent', 'achievedValue', 'hasDeviation', 'notes', 'updatedAt', 'serverUpdatedAt', 'serverUpdatedBy'])
-        )
-      ) && (!('branch' in d) || canMemberAccessBranch(m, d.branch)) &&
-        (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch));
+          isValidEmployeeTaskActorUpdate(d))
+      );
     }
 
     function canCreateDeletedUser(clusterCode) {
@@ -1645,7 +1675,7 @@ service cloud.firestore {
       allow create: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
         isValidDailyChecklistDoc(request.resource.data) && canCreateBranchDoc(clusterCode);
       allow update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
-        isValidDailyChecklistDoc(request.resource.data) && canUpdateDailyChecklist(clusterCode);
+        canUpdateDailyChecklist(clusterCode);
       allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && canDeleteAdminOrMgrBranchDoc(clusterCode);
     }
 
@@ -1654,7 +1684,7 @@ service cloud.firestore {
       allow create: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
         isValidEmployeeTaskDoc(request.resource.data) && canCreateEmployeeTask(clusterCode);
       allow update: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
-        isValidEmployeeTaskDoc(request.resource.data) && canUpdateEmployeeTask(clusterCode);
+        canUpdateEmployeeTask(clusterCode);
       allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) && canDeleteAdminOrMgrBranchDoc(clusterCode);
     }
 
