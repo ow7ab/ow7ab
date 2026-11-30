@@ -329,7 +329,10 @@ class AuditRepairRegressionTest {
         val database = createInMemoryDb()
         val dao = database.pmpDao()
         val labDao = database.labDao()
-        DeletedAccountsRegistry.resetForTesting()
+        File(context.filesDir, "pmp_deleted_accounts.json").delete()
+        DeletedAccountsRegistry.init(context)
+        DeletedAccountsRegistry.removeTombstone("USR-BK-10", "amira", "amira@pmp-paints.com")
+        DeletedAccountsRegistry.removeTombstone("USR-LEG-55", "legacy_acc", "legacy@pmp-paints.com")
         DeletedRecordsRegistry.resetForTesting()
 
         dao.insertUserAccount(
