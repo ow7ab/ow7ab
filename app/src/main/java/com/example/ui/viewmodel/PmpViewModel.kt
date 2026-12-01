@@ -2709,9 +2709,13 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
             )
             res.map { createdUserId ->
                 val createdAccount = repository.getDao().getUserById(createdUserId)
-                if (createdAccount != null && pinOrPassword.trim().length >= 6) {
-                    val authEmail = cloudErpSyncRepo.resolveCorporateAuthEmail(username, phoneOrEmail)
-                    val provisionedUid = cloudErpSyncRepo.provisionFirebaseEmailAccount(authEmail, pinOrPassword.trim())
+                if (createdAccount != null) {
+                    val provisionedUid = if (pinOrPassword.trim().length >= 6) {
+                        val authEmail = cloudErpSyncRepo.resolveCorporateAuthEmail(username, phoneOrEmail, createdAccount.userCode)
+                        cloudErpSyncRepo.provisionFirebaseEmailAccount(authEmail, pinOrPassword.trim())
+                    } else {
+                        null
+                    }
                     val enrichedAccount = if (!provisionedUid.isNullOrBlank()) {
                         val updated = createdAccount.copy(remoteServerId = provisionedUid)
                         repository.getDao().updateUserAccount(updated)
@@ -3734,6 +3738,9 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
             accounts.forEach { acc ->
                 val r = cloudErpSyncRepo.syncSingleUserToCloud(targetCluster, acc)
                 if (r.isSuccess) syncedCount++
+                if (isMgr && acc.active && acc.syncStatus != "PENDING_MANAGER_APPROVAL") {
+                    cloudErpSyncRepo.syncRbacDirectoryForAccount(targetCluster, acc)
+                }
                 if (Firebase.auth.currentUser != null) {
                     cloudSyncRepo.syncLocalAccountToCloud(acc, clusterCode = targetCluster)
                 }
@@ -4386,7 +4393,7 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                             try {
                                 val extraEmails = listOfNotNull(
                                     authenticated.phoneOrEmail.trim().takeIf { it.contains("@") },
-                                    cloudErpSyncRepo.resolveCorporateAuthEmail(authenticated.username, authenticated.phoneOrEmail)
+                                    cloudErpSyncRepo.resolveCorporateAuthEmail(authenticated.username, authenticated.phoneOrEmail, authenticated.userCode)
                                 )
                                 val signedInFb = cloudErpSyncRepo.signInFirebaseWithCredentialsIfAvailable(
                                     identity = cleanIdentity,
@@ -4404,7 +4411,7 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                                         runCatching { Firebase.auth.signOut() }
                                     }
                                     if (cleanSecret.length >= 6 && cloudErpSyncRepo.getOrEnsureActiveFirebaseUser() == null) {
-                                        val authEmail = cloudErpSyncRepo.resolveCorporateAuthEmail(authenticated.username, authenticated.phoneOrEmail)
+                                        val authEmail = cloudErpSyncRepo.resolveCorporateAuthEmail(authenticated.username, authenticated.phoneOrEmail, authenticated.userCode)
                                         cloudErpSyncRepo.provisionFirebaseEmailAccount(authEmail, cleanSecret)
                                         cloudErpSyncRepo.signInFirebaseWithCredentialsIfAvailable(authenticated.username, cleanSecret, extraEmails)
                                     }
@@ -4416,6 +4423,13 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                                         fbUid = activeFb.uid,
                                         fbEmail = activeFb.email
                                     )
+                                    if (activeSessionUserId.value == authenticated.id &&
+                                        (activeFb.uid != cloudObserverUid || cloudObserverJob?.isActive != true)
+                                    ) {
+                                        withContext(Dispatchers.Main) {
+                                            startCloudRealtimeSyncIfAuthenticated()
+                                        }
+                                    }
                                 }
                                 val devId = com.example.util.BiometricPreferenceManager.getDeviceIdentifier(app)
                                 cloudErpSyncRepo.pullAndMergeCloudUsers(serverClusterCode.value, repository.getDao(), authenticated.id, devId)

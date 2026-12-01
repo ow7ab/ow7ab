@@ -162,7 +162,7 @@ class CloudAccountSyncRepository(
                 role = role.trim().take(80),
                 branch = branch.trim().take(100),
                 permissions = permissions.trim().ifBlank { "الخزن,المبيعات" }.take(2000),
-                serverSyncToken = serverSyncToken.trim().take(120),
+                serverSyncToken = serverSyncToken.trim().ifBlank { "SYNC-$cleanCode" }.take(120),
                 active = active
             )
             firestore.collection(COLLECTION_LINKED_ACCOUNTS)
@@ -205,7 +205,7 @@ class CloudAccountSyncRepository(
                 role = role.trim().take(80),
                 branch = branch.trim().take(100),
                 permissions = permissions.trim().ifBlank { "الخزن" }.take(2000),
-                serverSyncToken = serverSyncToken.trim().take(120),
+                serverSyncToken = serverSyncToken.trim().ifBlank { "SYNC-$cleanCode" }.take(120),
                 active = active
             )
             firestore.collection(COLLECTION_LINKED_ACCOUNTS)

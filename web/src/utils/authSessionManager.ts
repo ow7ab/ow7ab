@@ -54,11 +54,11 @@ export function buildUsernameAuthEmailCandidates(identifier: string): string[] {
   const clean = (identifier || '').replace(/[\u0000-\u001F\u007F]/g, '').trim().toLowerCase().slice(0, 120);
   if (!clean) return [];
   if (clean.includes('@')) return [clean];
-  if (clean === 'admin' || clean === 'usr-admin' || clean === 'usr-hq-001') {
-    return ['admin@pmp-paints.com', 'oaw7ab@gmail.com'];
+  if (clean === 'admin' || clean === 'usr-admin' || clean === 'usr-hq-001' || clean === 'usr-pmp-001') {
+    return ['admin@pmp-paints.com', 'admin@pmp-paint.com', 'oaw7ab@gmail.com'];
   }
   if (/^[a-z0-9._-]+$/.test(clean)) {
-    return [`${clean}@pmp-paints.com`, `${clean}@pmppaints.com`];
+    return [`${clean}@pmp-paints.com`, `${clean}@pmp-paint.com`, `${clean}@pmppaints.com`];
   }
   return [];
 }

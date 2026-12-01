@@ -14,10 +14,12 @@ import {
   getDocFromServer,
   getDocs,
   getDocsFromServer,
+  query,
   setDoc,
   deleteDoc,
   onSnapshot,
   serverTimestamp,
+  where,
   Unsubscribe
 } from 'firebase/firestore';
 import {
@@ -55,17 +57,22 @@ export function buildEmailDirectoryKey(email: string): string {
   return safeId(`EMAIL_${normalized}`, 'EMAIL_USER').slice(0, 100);
 }
 
-export function resolveCorporateAuthEmail(username: string, phoneOrEmail?: string): string {
+export function resolveCorporateAuthEmail(username: string, phoneOrEmail?: string, userCodeFallback?: string): string {
   const rawEmail = (phoneOrEmail || '').trim().toLowerCase();
   if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
     return rawEmail;
   }
-  const cleanUser = (username || 'user')
+  const cleanUser = (username || '')
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '.')
     .replace(/^\.+|\.+$/g, '');
-  return `${cleanUser || 'employee'}@pmp-paints.com`;
+  const cleanCode = (userCodeFallback || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '.')
+    .replace(/^\.+|\.+$/g, '');
+  return `${cleanUser || cleanCode || 'employee'}@pmp-paints.com`;
 }
 
 async function provisionFirebaseEmailAccount(authEmail: string, rawPassword: string): Promise<string | null> {
@@ -365,25 +372,37 @@ export const AccountService = {
             return acc;
           }
         }
-        // Primary cluster admin email fallback (USR-HQ-001 / USR-ADMIN / super admin)
+        // Primary cluster admin email fallback (USR-PMP-001 / USR-HQ-001 / USR-ADMIN / super admin)
         if (cleanEmail === 'oaw7ab@gmail.com' || cleanEmail === 'admin@pmp-paints.com' || memberRoleKey === 'ADMIN') {
           const primaryAdmin =
-            allAccounts.find((a) => a.userCode === 'USR-HQ-001' || a.userCode === 'USR-ADMIN' || isSuperAdminAccount(a)) ||
-            null;
+            allAccounts.find(
+              (a) =>
+                a.userCode === 'USR-PMP-001' ||
+                a.userCode === 'USR-HQ-001' ||
+                a.userCode === 'USR-ADMIN' ||
+                isSuperAdminAccount(a)
+            ) || null;
           if (primaryAdmin) return primaryAdmin;
         }
       }
     }
 
-    // Step 5: Fallback to top-level /linked_accounts/{uid}
-    const linkedSnap = await getDoc(doc(firestore, 'linked_accounts', cleanUid)).catch(() => null);
-    if (linkedSnap && linkedSnap.exists()) {
-      const data = linkedSnap.data() || {};
+    // Step 5: Fallback to top-level /linked_accounts (keyed by userCode OR uid, matched by linkedUid / docId)
+    const assignedLinkedSnap = await getDocs(
+      query(collection(firestore, 'linked_accounts'), where('linkedUid', '==', fbUser.uid))
+    ).catch(() => null);
+    const linkedDocSnap =
+      assignedLinkedSnap && !assignedLinkedSnap.empty
+        ? assignedLinkedSnap.docs[0]
+        : await getDoc(doc(firestore, 'linked_accounts', cleanUid)).catch(() => null);
+    if (linkedDocSnap && linkedDocSnap.exists()) {
+      const data = linkedDocSnap.data() || {};
+      const resolvedCode = String(data.userCode || linkedDocSnap.id || cleanUid);
       return mapFirestoreDocToUserAccount(
-        String(data.userCode || cleanUid),
+        resolvedCode,
         {
           id: 1,
-          userCode: data.userCode || cleanUid,
+          userCode: resolvedCode,
           fullName: data.fullName || cleanEmail.split('@')[0],
           username: data.username || cleanEmail.split('@')[0],
           phoneOrEmail: cleanEmail,
@@ -391,6 +410,8 @@ export const AccountService = {
           branch: data.branch || 'الخرطوم',
           permissions: data.permissions || 'صلاحية العرض',
           serverSyncToken: data.serverSyncToken || '',
+          linkedUid: String(data.linkedUid || fbUser.uid),
+          remoteServerId: String(data.linkedUid || fbUser.uid),
           syncStatus: 'APPROVED_BY_MANAGER',
           active: data.active !== false
         },
@@ -541,6 +562,7 @@ export const AccountService = {
     const docId = safeId(cleanEmail, `PEND-${Date.now()}`);
     const userCode = `REQ-${Date.now().toString().slice(-6)}`;
     const usernamePart = cleanEmail.split('@')[0] || userCode.toLowerCase();
+    const currentFbUid = auth.currentUser && !auth.currentUser.isAnonymous ? auth.currentUser.uid : '';
 
     const payload = {
       id: Date.now(),
@@ -553,7 +575,8 @@ export const AccountService = {
       branch: 'الخرطوم',
       permissions: 'صلاحية العرض',
       serverSyncToken: `REQ_${Date.now()}`,
-      remoteServerId: `CLOUD-${userCode}`,
+      ...(currentFbUid ? { linkedUid: currentFbUid } : {}),
+      remoteServerId: currentFbUid || `CLOUD-${userCode}`,
       syncStatus: 'PENDING_MANAGER_APPROVAL',
       serverEndpoint: ErpDataService.activeCluster,
       active: false,
@@ -582,10 +605,19 @@ export const AccountService = {
     if (!auth.currentUser || auth.currentUser.isAnonymous) return;
     const cluster = ErpDataService.activeCluster;
     const roleKey = resolveCanonicalRbacTier(account);
-    const email = (account.authEmail || account.phoneOrEmail || '').trim().toLowerCase();
-    const emailKey = email.includes('@') ? buildEmailDirectoryKey(email) : '';
+    const contactEmail = (account.phoneOrEmail || '').trim().toLowerCase();
+    const explicitAuthEmail = (account.authEmail || '').trim().toLowerCase();
+    const corporateEmail = resolveCorporateAuthEmail(account.username, account.phoneOrEmail, account.userCode);
+    const emailsToRegister = Array.from(
+      new Set(
+        [contactEmail, explicitAuthEmail, corporateEmail].filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))
+      )
+    );
 
-    if (emailKey) {
+    let primaryEmailKey = '';
+    for (const email of emailsToRegister) {
+      const emailKey = buildEmailDirectoryKey(email);
+      if (!primaryEmailKey) primaryEmailKey = emailKey;
       const dirPath = `erp_clusters/${cluster}/email_directory/${emailKey}`;
       try {
         await setDoc(
@@ -608,9 +640,14 @@ export const AccountService = {
       }
     }
 
-    const uid = (linkedUid || account.linkedUid || '').trim();
-    if (uid) {
-      const cleanUid = safeId(uid, uid);
+    const rawUid = (linkedUid || account.linkedUid || account.remoteServerId || '').trim();
+    const isGenuineUid =
+      rawUid.length >= 20 &&
+      !rawUid.startsWith('CLOUD-') &&
+      !rawUid.startsWith('SRV-') &&
+      !rawUid.startsWith('USR-');
+    if (isGenuineUid && rawUid !== auth.currentUser.uid) {
+      const cleanUid = safeId(rawUid, rawUid);
       const memberPath = `erp_clusters/${cluster}/cluster_members/${cleanUid}`;
       try {
         await setDoc(
@@ -624,7 +661,7 @@ export const AccountService = {
             branch: account.branch || 'الخرطوم',
             permissions: account.permissions || 'صلاحية العرض',
             active: account.active !== false,
-            ...(emailKey ? { emailKey } : {}),
+            ...(primaryEmailKey ? { emailKey: primaryEmailKey } : {}),
             updatedAt: Date.now(),
             serverUpdatedAt: serverTimestamp()
           },
@@ -779,7 +816,8 @@ export const AccountService = {
       branch: updated.branch,
       permissions: updated.permissions,
       serverSyncToken: updated.serverSyncToken || `SYNC_${Date.now()}`,
-      remoteServerId: updated.remoteServerId || `CLOUD-${updated.userCode}`,
+      remoteServerId: updated.linkedUid || updated.remoteServerId || `CLOUD-${updated.userCode}`,
+      ...(updated.linkedUid ? { linkedUid: updated.linkedUid } : {}),
       syncStatus: 'APPROVED_BY_MANAGER',
       serverEndpoint: cluster,
       active: true,
@@ -890,12 +928,24 @@ export const AccountService = {
 
     let passwordHash = updatedAccount.pinOrPassword;
     let provisionedUid = updatedAccount.linkedUid || '';
-    const corpAuthEmail = resolveCorporateAuthEmail(updatedAccount.username, updatedAccount.phoneOrEmail);
+    const corpAuthEmail = resolveCorporateAuthEmail(
+      updatedAccount.username,
+      updatedAccount.phoneOrEmail,
+      updatedAccount.userCode
+    );
     if (rawNewPassword && rawNewPassword.trim().length > 0) {
       passwordHash = await hashPassword(rawNewPassword.trim());
       if (rawNewPassword.trim().length >= 6) {
         const maybeUid = await provisionFirebaseEmailAccount(corpAuthEmail, rawNewPassword.trim());
-        if (maybeUid) provisionedUid = maybeUid;
+        if (maybeUid) {
+          provisionedUid = maybeUid;
+        } else {
+          CloudErrorLogger.recordError(
+            'PROVISION_FIREBASE_AUTH',
+            `auth/users/${corpAuthEmail}`,
+            new Error('تعذر إنشاء أو مزامنة حساب Firebase Auth بالبريد المؤسسي (قد يكون موجوداً بكلمة مرور مختلفة).')
+          );
+        }
       }
     }
 
@@ -933,27 +983,6 @@ export const AccountService = {
     }
 
     await this.syncRbacDirectoryForAccount(updatedAccount, provisionedUid || updatedAccount.linkedUid);
-
-    // Sync /linked_accounts only if Firebase Auth user is signed in and matches uid (per firestore.rules)
-    const fbUser = auth.currentUser;
-    if (fbUser && fbUser.uid === docId) {
-      setDoc(
-        doc(firestore, 'linked_accounts', fbUser.uid),
-        {
-          userCode: updatedAccount.userCode,
-          ownerId: fbUser.uid,
-          linkedUid: fbUser.uid,
-          fullName: updatedAccount.fullName,
-          username: updatedAccount.username,
-          role: updatedAccount.role,
-          branch: updatedAccount.branch,
-          permissions: updatedAccount.permissions,
-          active: updatedAccount.active,
-          updatedAt: serverTimestamp()
-        },
-        { merge: true }
-      ).catch(() => {});
-    }
 
     await this.logAuditEntry({
       entryId: `RBAC-LOG-${Date.now()}`,
@@ -1009,8 +1038,15 @@ export const AccountService = {
 
     const hashedSecret = await hashPassword(rawPass);
     const resolvedUsername = (newAccount.username || userCode.toLowerCase()).trim();
-    const corpAuthEmail = resolveCorporateAuthEmail(resolvedUsername, newAccount.phoneOrEmail);
+    const corpAuthEmail = resolveCorporateAuthEmail(resolvedUsername, newAccount.phoneOrEmail, userCode);
     const provisionedUid = rawPass.length >= 6 ? await provisionFirebaseEmailAccount(corpAuthEmail, rawPass) : null;
+    if (rawPass.length >= 6 && !provisionedUid) {
+      CloudErrorLogger.recordError(
+        'PROVISION_FIREBASE_AUTH',
+        `auth/users/${corpAuthEmail}`,
+        new Error('تعذر إنشاء حساب Firebase Auth تلقائياً للموظف الجديد (قد يكون البريد مستخدماً مسبقاً).')
+      );
+    }
 
     const fullAccount: UserAccount = {
       id,

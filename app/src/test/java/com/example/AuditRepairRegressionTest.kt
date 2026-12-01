@@ -317,6 +317,22 @@ class AuditRepairRegressionTest {
         assertTrue(workflow.contains(":app:bundleRelease"))
         assertTrue(workflow.contains("firebase emulators:exec"))
         assertTrue(workflow.contains("node --test firestore.test.js"))
+
+        // Cross-platform Web & Android Firebase linking guards
+        val webFbConfig = resolveRepoFile("web/src/config/firebaseConfig.ts").readText(Charsets.UTF_8)
+        assertTrue(webFbConfig.contains("1:675531579375:web:847ed89757122f063ee01a"))
+        assertTrue(webFbConfig.contains("AIzaSyAejYZGPmX13YJivLWTBZBDyV7jPl1xYaA"))
+
+        val webAuthMgr = resolveRepoFile("web/src/utils/authSessionManager.ts").readText(Charsets.UTF_8)
+        assertTrue(webAuthMgr.contains("@pmp-paint.com"))
+        assertTrue(cloudErp.contains("@pmp-paint.com"))
+        assertTrue(cloudErp.contains("doc.safeString(\"linkedUid\")"))
+
+        val webAccSvc = resolveRepoFile("web/src/services/AccountService.ts").readText(Charsets.UTF_8)
+        assertTrue(webAccSvc.contains("where('linkedUid', '==', fbUser.uid)"))
+        assertTrue(webAccSvc.contains("...(currentFbUid ? { linkedUid: currentFbUid } : {})"))
+
+        assertTrue(vm.contains("activeFb.uid != cloudObserverUid"))
     }
 
     @Test

@@ -77,10 +77,12 @@ test('Scenarios 1-3: Username alias candidates, Email pass-through, and PBKDF2/S
   // Scenario 1: Username-only resolves candidate corporate emails without requiring Google
   assert.deepEqual(SessionManager.buildUsernameAuthEmailCandidates('admin'), [
     'admin@pmp-paints.com',
+    'admin@pmp-paint.com',
     'oaw7ab@gmail.com'
   ]);
   assert.deepEqual(SessionManager.buildUsernameAuthEmailCandidates('ahmed.sales'), [
     'ahmed.sales@pmp-paints.com',
+    'ahmed.sales@pmp-paint.com',
     'ahmed.sales@pmppaints.com'
   ]);
 

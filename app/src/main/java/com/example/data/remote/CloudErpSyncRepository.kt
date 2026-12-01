@@ -727,7 +727,7 @@ class CloudErpSyncRepository(
         existing
     }
 
-    fun resolveCorporateAuthEmail(username: String, phoneOrEmail: String?): String {
+    fun resolveCorporateAuthEmail(username: String, phoneOrEmail: String?, userCodeFallback: String = ""): String {
         val rawEmail = phoneOrEmail?.trim()?.lowercase(Locale.ROOT).orEmpty()
         if (rawEmail.contains("@") && android.util.Patterns.EMAIL_ADDRESS.matcher(rawEmail).matches()) {
             return rawEmail
@@ -735,20 +735,23 @@ class CloudErpSyncRepository(
         val cleanUser = username.trim().lowercase(Locale.ROOT)
             .replace(Regex("[^a-z0-9._-]+"), ".")
             .trim('.')
-            .ifBlank { "employee" }
-        return "$cleanUser@pmp-paints.com"
+        val cleanCode = userCodeFallback.trim().lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z0-9._-]+"), ".")
+            .trim('.')
+        val localPart = cleanUser.ifBlank { cleanCode }.ifBlank { "employee" }
+        return "$localPart@pmp-paints.com"
     }
 
     fun buildUsernameAuthEmailCandidates(identity: String): List<String> {
         val clean = identity.trim().lowercase(Locale.ROOT)
         if (clean.isBlank()) return emptyList()
         if (clean.contains("@")) return listOf(clean)
-        if (clean == "admin" || clean == "usr-admin" || clean == "usr-hq-001") {
-            return listOf("admin@pmp-paints.com", "oaw7ab@gmail.com")
+        if (clean == "admin" || clean == "usr-admin" || clean == "usr-hq-001" || clean == "usr-pmp-001") {
+            return listOf("admin@pmp-paints.com", "admin@pmp-paint.com", "oaw7ab@gmail.com")
         }
         val sanitized = clean.replace(Regex("[^a-z0-9._-]"), "")
         return if (sanitized.isNotBlank()) {
-            listOf("$sanitized@pmp-paints.com", "$sanitized@pmppaints.com")
+            listOf("$sanitized@pmp-paints.com", "$sanitized@pmp-paint.com", "$sanitized@pmppaints.com")
         } else {
             emptyList()
         }
@@ -846,7 +849,7 @@ class CloudErpSyncRepository(
         val roleKey = resolveCanonicalRbacTier(account)
         val docUserCode = safeId(account.userCode, "USR-${account.id}")
         val rawContactEmail = account.phoneOrEmail.trim().lowercase(Locale.ROOT)
-        val corporateEmail = resolveCorporateAuthEmail(account.username, account.phoneOrEmail)
+        val corporateEmail = resolveCorporateAuthEmail(account.username, account.phoneOrEmail, docUserCode)
         val emailsToRegister = listOfNotNull(
             rawContactEmail.takeIf { it.contains("@") },
             corporateEmail.takeIf { it.contains("@") }
@@ -877,9 +880,15 @@ class CloudErpSyncRepository(
         }
 
         val uid = linkedUid?.trim()?.takeIf { it.isNotBlank() }
-            ?: account.remoteServerId.trim().takeIf { it.isNotBlank() && !it.startsWith("SRV-NODE-") }
+            ?: account.remoteServerId.trim().takeIf {
+                it.length >= 20 &&
+                    !it.startsWith("SRV-NODE-") &&
+                    !it.startsWith("CLOUD-") &&
+                    !it.startsWith("USR-") &&
+                    !it.startsWith("REQ-")
+            }
             ?: ""
-        if (uid.isNotEmpty()) {
+        if (uid.isNotEmpty() && uid != fbUser.uid) {
             val cleanUid = safeId(uid, uid)
             runCatching {
                 cRef.collection("cluster_members").document(cleanUid).set(
@@ -901,7 +910,7 @@ class CloudErpSyncRepository(
             }.onFailure { e ->
                 recordStructuredError("SYNC_CLUSTER_MEMBER", "erp_clusters/$cleanCluster/cluster_members/$cleanUid", e)
             }
-        } else if (fbUser.uid.isNotBlank() && account.isSuperAdminAccount()) {
+        } else if (fbUser.uid.isNotBlank() && (uid == fbUser.uid || account.isSuperAdminAccount())) {
             ensureOwnClusterMemberRegistration(cleanCluster, account, fbUser.uid, fbUser.email)
         }
     }
@@ -1052,25 +1061,34 @@ class CloudErpSyncRepository(
 
             val cRef = clusterRef(cleanCluster)
             val docId = safeId(user.userCode, "USR-${user.id}")
-            val data = mapOf(
-                "id" to user.id,
-                "userCode" to docId,
-                "fullName" to user.fullName,
-                "username" to user.username,
-                "phoneOrEmail" to user.phoneOrEmail,
-                "pinOrPassword" to user.pinOrPassword,
-                "role" to user.role,
-                "branch" to user.branch,
-                "permissions" to user.permissions,
-                "serverSyncToken" to user.serverSyncToken,
-                "remoteServerId" to user.remoteServerId,
-                "syncStatus" to user.syncStatus,
-                "serverEndpoint" to user.serverEndpoint,
-                "active" to user.active,
-                "createdAt" to user.createdAt,
-                "serverUpdatedBy" to currentActorId,
-                "serverUpdatedAt" to FieldValue.serverTimestamp()
-            )
+            val resolvedLinkedUid = user.remoteServerId.trim().takeIf {
+                it.length >= 20 &&
+                    !it.startsWith("SRV-NODE-") &&
+                    !it.startsWith("CLOUD-") &&
+                    !it.startsWith("USR-") &&
+                    !it.startsWith("REQ-")
+            }
+            val data = buildMap<String, Any> {
+                put("id", user.id)
+                put("userCode", docId)
+                put("fullName", user.fullName)
+                put("username", user.username)
+                put("phoneOrEmail", user.phoneOrEmail)
+                put("authEmail", resolveCorporateAuthEmail(user.username, user.phoneOrEmail, docId))
+                put("pinOrPassword", user.pinOrPassword)
+                put("role", user.role)
+                put("branch", user.branch)
+                put("permissions", user.permissions)
+                put("serverSyncToken", user.serverSyncToken)
+                put("remoteServerId", user.remoteServerId)
+                if (!resolvedLinkedUid.isNullOrBlank()) put("linkedUid", resolvedLinkedUid)
+                put("syncStatus", user.syncStatus)
+                put("serverEndpoint", user.serverEndpoint)
+                put("active", user.active)
+                put("createdAt", user.createdAt)
+                put("serverUpdatedBy", currentActorId)
+                put("serverUpdatedAt", FieldValue.serverTimestamp())
+            }
             val isPrivilegedTarget = user.isSuperAdminAccount() ||
                 user.isSystemManager() ||
                 EnterpriseRbacManager.isPrivilegedRole(user.role) ||
@@ -1394,7 +1412,9 @@ class CloudErpSyncRepository(
                 val code = doc.getString("userCode") ?: doc.id
                 val uname = doc.getString("username") ?: ""
                 val email = doc.getString("phoneOrEmail") ?: ""
-                val remoteUid = doc.getString("remoteServerId") ?: ""
+                val remoteUid = (doc.safeString("linkedUid")?.takeIf { it.isNotBlank() }
+                    ?: doc.safeString("remoteServerId")
+                    ?: "")
 
                 val isExplicitlyDeleted = doc.getBoolean("deleted") == true
                 if (isExplicitlyDeleted || DeletedAccountsRegistry.isDeleted(code, uname, email)) {
@@ -1603,9 +1623,17 @@ class CloudErpSyncRepository(
             }
         }
 
-        // 3. Fallback to /linked_accounts/{uid}
+        // 3. Fallback to /linked_accounts (query by linkedUid first, then docId == cleanUid)
         if (matchedDoc == null) {
-            val linkedSnap = runCatching {
+            val assignedLinked = runCatching {
+                firestore.collection("linked_accounts")
+                    .whereEqualTo("linkedUid", fbUid)
+                    .get()
+                    .await()
+                    .documents
+                    .firstOrNull()
+            }.getOrNull()
+            val linkedSnap = assignedLinked ?: runCatching {
                 firestore.collection("linked_accounts").document(cleanUid).get().await()
             }.getOrNull()
             if (linkedSnap != null && linkedSnap.exists()) {
@@ -1866,7 +1894,9 @@ class CloudErpSyncRepository(
                 branch = doc.getString("branch") ?: "فرع السودان (SD-001)",
                 permissions = doc.getString("permissions") ?: "المبيعات,الخزن,الأسعار,تصدير PDF",
                 serverSyncToken = doc.getString("serverSyncToken") ?: "SYNC-$userCode",
-                remoteServerId = doc.getString("remoteServerId") ?: "",
+                remoteServerId = doc.safeString("linkedUid")?.takeIf { it.isNotBlank() }
+                    ?: doc.safeString("remoteServerId")
+                    ?: "",
                 syncStatus = syncStatus,
                 serverEndpoint = doc.getString("serverEndpoint") ?: "https://firestore.googleapis.com/v1",
                 isCurrentSession = true,
@@ -5844,7 +5874,9 @@ class CloudErpSyncRepository(
                                 val code = doc.safeString("userCode") ?: doc.id
                                 val uname = doc.safeString("username") ?: ""
                                 val email = doc.safeString("phoneOrEmail") ?: ""
-                                val remoteUid = doc.safeString("remoteServerId") ?: ""
+                                val remoteUid = (doc.safeString("linkedUid")?.takeIf { it.isNotBlank() }
+                                    ?: doc.safeString("remoteServerId")
+                                    ?: "")
 
                                 val isExplicitlyDeleted = doc.safeBoolean("deleted") == true
                                 if (isExplicitlyDeleted || DeletedAccountsRegistry.isDeleted(code, uname, email)) {

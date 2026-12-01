@@ -16,12 +16,12 @@ import {
  * - Auth Web Client: 675531579375-732a74lc8b5r1ilu568geaigi1u6rb0i.apps.googleusercontent.com
  */
 export const firebaseConfig = {
-  apiKey: "AIzaSyDalLI3Bg-vR0NXaw69a6nyx4IxBw2dINo",
+  apiKey: "AIzaSyAejYZGPmX13YJivLWTBZBDyV7jPl1xYaA",
   authDomain: "gen-lang-client-0220128746.firebaseapp.com",
   projectId: "gen-lang-client-0220128746",
   storageBucket: "gen-lang-client-0220128746.firebasestorage.app",
   messagingSenderId: "675531579375",
-  appId: "1:675531579375:web:pmp-paints-portal-web"
+  appId: "1:675531579375:web:847ed89757122f063ee01a"
 };
 
 export const DEFAULT_DATABASE_ID = "ai-studio-android-glassdro-d6052420-cbc0-47dd-8cdd-8caa5e6a7248";
