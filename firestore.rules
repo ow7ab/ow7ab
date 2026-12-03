@@ -222,7 +222,15 @@ service cloud.firestore {
     function isGlobalBranchValue(branchVal) {
       return !(branchVal is string) ||
         branchVal.size() == 0 ||
-        branchVal in ['ALL', 'الكل', 'الإدارة العامة', 'جميع الفروع'];
+        branchVal in [
+          'ALL',
+          'الكل',
+          'الإدارة العامة',
+          'جميع الفروع',
+          'كل الفروع',
+          'كل الفروع (السودان ومصر)',
+          'السودان ومصر'
+        ];
     }
 
     function canMemberAccessBranch(m, branchVal) {
@@ -1566,9 +1574,8 @@ service cloud.firestore {
       let m = resolveMember(clusterCode);
       let d = request.resource.data;
       return isActiveMember(m) && (
-        (m.roleKey == 'ADMIN' && isValidDailyChecklistDoc(d)) ||
-        (m.roleKey == 'MANAGER' &&
-          canMemberUpdateBranch(m, resource.data, d) &&
+        ((m.roleKey == 'ADMIN' ||
+          (m.roleKey == 'MANAGER' && canMemberUpdateBranch(m, resource.data, d))) &&
           isValidDailyChecklistDoc(d)) ||
         (d.diff(resource.data).affectedKeys().hasOnly(['completed', 'completedAt', 'note', 'updatedAt', 'serverUpdatedAt', 'serverUpdatedBy']) &&
           canMemberUpdateBranch(m, resource.data, d) &&
@@ -1600,9 +1607,8 @@ service cloud.firestore {
       let m = resolveMember(clusterCode);
       let d = request.resource.data;
       return isActiveMember(m) && (
-        (m.roleKey == 'ADMIN' && isValidEmployeeTaskDoc(d)) ||
-        (m.roleKey == 'MANAGER' &&
-          canMemberUpdateBranch(m, resource.data, d) &&
+        ((m.roleKey == 'ADMIN' ||
+          (m.roleKey == 'MANAGER' && canMemberUpdateBranch(m, resource.data, d))) &&
           isValidEmployeeTaskDoc(d)) ||
         (d.diff(resource.data).affectedKeys().hasOnly(['status', 'completionPercent', 'achievedValue', 'hasDeviation', 'notes', 'updatedAt', 'serverUpdatedAt', 'serverUpdatedBy']) &&
           canMemberUpdateBranch(m, resource.data, d) &&

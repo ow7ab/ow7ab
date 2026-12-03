@@ -1769,7 +1769,7 @@ class PmpRepository(
         val suffix = (System.currentTimeMillis() % 9000 + 1000).toString()
         val userCode = "USR-$branchPrefix-$suffix"
         val syncToken = "SYNC-PMP-$branchPrefix-$suffix-${cleanUsername.take(4).uppercase(Locale.ROOT)}"
-        val remoteId = "SRV-NODE-$branchPrefix$suffix"
+        val remoteId = "SYNC-NODE-$branchPrefix$suffix"
 
         val id = dao.insertUserAccount(
             UserAccountEntity(
@@ -1784,7 +1784,7 @@ class PmpRepository(
                 serverSyncToken = syncToken,
                 remoteServerId = remoteId,
                 syncStatus = "READY_FOR_SYNC",
-                serverEndpoint = serverEndpoint.trim().ifBlank { "https://api.pmp-paints-erp.com/v1" },
+                serverEndpoint = serverEndpoint.trim().ifBlank { "https://firestore.googleapis.com/v1" },
                 isCurrentSession = false,
                 active = true
             )
@@ -1877,7 +1877,7 @@ class PmpRepository(
         clusterCode: String,
         actor: String
     ): Result<Unit> {
-        val cleanEndpoint = endpoint.trim().ifBlank { "https://api.pmp-paints-erp.com/v1" }
+        val cleanEndpoint = endpoint.trim().ifBlank { "https://firestore.googleapis.com/v1" }
         dao.updateAllUsersServerConfig(cleanEndpoint, "READY_FOR_SYNC")
         dao.insertAuditLog(
             AuditLogEntity(

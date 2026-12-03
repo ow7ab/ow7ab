@@ -20,9 +20,11 @@ contextBridge.exposeInMainWorld('pmpDesktop', {
   closeWindow: () => ipcRenderer.invoke('desktop:window-close'),
   onWindowStateChange: (cb) => subscribe('desktop:window-state', cb),
 
-  // App Info, Connectivity & Preferences
+  // App Info, Connectivity, Unified Sync Bridge v2 & Preferences
   getAppInfo: () => ipcRenderer.invoke('desktop:get-app-info'),
   getConnectivity: () => ipcRenderer.invoke('desktop:get-connectivity'),
+  getSyncBridgeInfo: () => ipcRenderer.invoke('desktop:sync-bridge-info'),
+  recordSyncHeartbeat: (payload) => ipcRenderer.invoke('desktop:sync-heartbeat', payload),
   getPreferences: () => ipcRenderer.invoke('desktop:get-preferences'),
   setPreferences: (prefs) => ipcRenderer.invoke('desktop:set-preferences', prefs),
 

@@ -1,112 +1,17 @@
 package com.example.data.remote
 
 import android.content.Context
-import android.util.Log
 import com.example.R
 import com.example.data.local.UserAccountEntity
 import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
-import com.google.firebase.firestore.ServerTimestamp
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
-import org.json.JSONArray
-import org.json.JSONObject
-import java.util.Date
-
-enum class OperationType(val value: String) {
-    CREATE("create"),
-    UPDATE("update"),
-    DELETE("delete"),
-    LIST("list"),
-    GET("get"),
-    WRITE("write"),
-}
-
-fun handleFirestoreError(exception: Exception, operationType: OperationType, path: String?): String {
-    val auth = FirebaseAuth.getInstance()
-    val currentUser = auth.currentUser
-
-    val providerInfoList = currentUser?.providerData?.map { provider ->
-        JSONObject().apply {
-            put("providerId", provider.providerId)
-            put("email", provider.email)
-        }
-    } ?: emptyList()
-
-    val authInfoJson = JSONObject().apply {
-        put("userId", currentUser?.uid)
-        put("email", currentUser?.email)
-        put("emailVerified", currentUser?.isEmailVerified)
-        put("tenantId", currentUser?.tenantId)
-        put("providerInfo", JSONArray(providerInfoList))
-    }
-
-    val errorInfoJson = JSONObject().apply {
-        put("error", exception.message ?: exception.toString())
-        put("operationType", operationType.value)
-        put("path", path)
-        put("authInfo", authInfoJson)
-    }
-
-    val jsonString = errorInfoJson.toString()
-    Log.e("FirestoreError", "Firestore Error: $jsonString")
-    return jsonString
-}
-
-data class LinkedAccountModel(
-    @DocumentId
-    val id: String = "",
-    val userCode: String = "",
-    val ownerId: String = "",
-    val linkedUid: String = "",
-    val clusterCode: String = "PMP-ERP-MAIN-CLUSTER",
-    val fullName: String = "",
-    val username: String = "",
-    val role: String = "",
-    val branch: String = "",
-    val permissions: String = "",
-    val serverSyncToken: String = "",
-    val active: Boolean = true,
-    @ServerTimestamp
-    val createdAt: Date? = null,
-    @ServerTimestamp
-    val updatedAt: Date? = null
-) {
-    fun toCreateMap(): Map<String, Any> = mapOf<String, Any?>(
-        "userCode" to userCode,
-        "ownerId" to ownerId,
-        "linkedUid" to linkedUid,
-        "clusterCode" to clusterCode,
-        "fullName" to fullName,
-        "username" to username,
-        "role" to role,
-        "branch" to branch,
-        "permissions" to permissions,
-        "serverSyncToken" to serverSyncToken,
-        "active" to active,
-        "createdAt" to (createdAt ?: FieldValue.serverTimestamp()),
-        "updatedAt" to (updatedAt ?: FieldValue.serverTimestamp())
-    ).filterValues { it != null }.mapValues { it.value!! }
-
-    fun toManagerUpdateMap(): Map<String, Any> = mapOf<String, Any?>(
-        "fullName" to fullName,
-        "username" to username,
-        "role" to role,
-        "branch" to branch,
-        "permissions" to permissions,
-        "linkedUid" to linkedUid,
-        "serverSyncToken" to serverSyncToken,
-        "active" to active,
-        "updatedAt" to FieldValue.serverTimestamp()
-    ).filterValues { it != null }.mapValues { it.value!! }
-}
 
 class CloudAccountSyncRepository(
     private val firestore: FirebaseFirestore

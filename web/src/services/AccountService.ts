@@ -22,12 +22,7 @@ import {
   where,
   Unsubscribe
 } from 'firebase/firestore';
-import {
-  createUserWithEmailAndPassword,
-  signInWithEmailAndPassword,
-  signOut as fbSignOut
-} from 'firebase/auth';
-import { auth, firestore, getProvisioningAuth } from '../config/firebaseConfig';
+import { auth, firestore } from '../config/firebaseConfig';
 import {
   UserAccount,
   PermissionChangeAuditEntry
@@ -57,6 +52,21 @@ export function buildEmailDirectoryKey(email: string): string {
   return safeId(`EMAIL_${normalized}`, 'EMAIL_USER').slice(0, 100);
 }
 
+export function normalizeRbacBranch(rawBranch?: string | null): string {
+  const cleaned = (rawBranch || '').trim();
+  if (!cleaned) return 'الخرطوم';
+  const upper = cleaned.toUpperCase();
+  if (
+    upper === 'ALL' ||
+    cleaned === 'كل الفروع' ||
+    cleaned === 'كل الفروع (السودان ومصر)' ||
+    cleaned === 'السودان ومصر'
+  ) {
+    return 'ALL';
+  }
+  return cleaned;
+}
+
 export function resolveCorporateAuthEmail(username: string, phoneOrEmail?: string, userCodeFallback?: string): string {
   const rawEmail = (phoneOrEmail || '').trim().toLowerCase();
   if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
@@ -73,33 +83,6 @@ export function resolveCorporateAuthEmail(username: string, phoneOrEmail?: strin
     .replace(/[^a-z0-9._-]+/g, '.')
     .replace(/^\.+|\.+$/g, '');
   return `${cleanUser || cleanCode || 'employee'}@pmp-paints.com`;
-}
-
-async function provisionFirebaseEmailAccount(authEmail: string, rawPassword: string): Promise<string | null> {
-  const cleanEmail = (authEmail || '').trim().toLowerCase();
-  const cleanSecret = (rawPassword || '').trim();
-  if (!cleanEmail.includes('@') || cleanSecret.length < 6) {
-    // Firebase Email/Password requires >= 6 characters; if legacy 4-digit PIN is used, keep existing Firestore hash compatibility
-    // unless caller supplies a >= 6 char secret. Wait: normalize short PIN deterministically? NEVER store weak padded password silently!
-    return null;
-  }
-  const provAuth = getProvisioningAuth();
-  try {
-    const created = await createUserWithEmailAndPassword(provAuth, cleanEmail, cleanSecret);
-    return created.user.uid;
-  } catch (err: any) {
-    if (err?.code === 'auth/email-already-in-use') {
-      try {
-        const signed = await signInWithEmailAndPassword(provAuth, cleanEmail, cleanSecret);
-        return signed.user.uid;
-      } catch {
-        return null;
-      }
-    }
-    return null;
-  } finally {
-    await fbSignOut(provAuth).catch(() => {});
-  }
 }
 
 function mapFirestoreDocToUserAccount(docId: string, raw: Record<string, any>, fallbackIndex: number): UserAccount {
@@ -627,7 +610,7 @@ export const AccountService = {
             userCode: account.userCode,
             username: account.username,
             roleKey,
-            branch: account.branch || 'الخرطوم',
+            branch: normalizeRbacBranch(account.branch),
             permissions: account.permissions || 'صلاحية العرض',
             active: account.active !== false,
             updatedAt: Date.now(),
@@ -658,7 +641,7 @@ export const AccountService = {
             username: account.username,
             fullName: account.fullName,
             roleKey,
-            branch: account.branch || 'الخرطوم',
+            branch: normalizeRbacBranch(account.branch),
             permissions: account.permissions || 'صلاحية العرض',
             active: account.active !== false,
             ...(primaryEmailKey ? { emailKey: primaryEmailKey } : {}),
@@ -738,7 +721,7 @@ export const AccountService = {
             uid: cleanUid,
             userCode: account.userCode || `USR-${cleanUid.slice(0, 6).toUpperCase()}`,
             roleKey: tier,
-            branch: account.branch || 'الخرطوم',
+            branch: normalizeRbacBranch(account.branch),
             permissions: account.permissions || 'صلاحية العرض',
             active: account.active !== false,
             updatedAt: Date.now()
@@ -757,7 +740,7 @@ export const AccountService = {
             emailKey,
             userCode: d.userCode || `USR-${cleanUid.slice(0, 6).toUpperCase()}`,
             roleKey: d.roleKey || 'EMPLOYEE',
-            branch: d.branch || 'الخرطوم',
+            branch: normalizeRbacBranch(d.branch),
             permissions: d.permissions ?? 'صلاحية العرض',
             active: d.active !== false,
             updatedAt: Date.now()
@@ -935,18 +918,6 @@ export const AccountService = {
     );
     if (rawNewPassword && rawNewPassword.trim().length > 0) {
       passwordHash = await hashPassword(rawNewPassword.trim());
-      if (rawNewPassword.trim().length >= 6) {
-        const maybeUid = await provisionFirebaseEmailAccount(corpAuthEmail, rawNewPassword.trim());
-        if (maybeUid) {
-          provisionedUid = maybeUid;
-        } else {
-          CloudErrorLogger.recordError(
-            'PROVISION_FIREBASE_AUTH',
-            `auth/users/${corpAuthEmail}`,
-            new Error('تعذر إنشاء أو مزامنة حساب Firebase Auth بالبريد المؤسسي (قد يكون موجوداً بكلمة مرور مختلفة).')
-          );
-        }
-      }
     }
 
     const payload: Record<string, any> = {
@@ -1039,14 +1010,7 @@ export const AccountService = {
     const hashedSecret = await hashPassword(rawPass);
     const resolvedUsername = (newAccount.username || userCode.toLowerCase()).trim();
     const corpAuthEmail = resolveCorporateAuthEmail(resolvedUsername, newAccount.phoneOrEmail, userCode);
-    const provisionedUid = rawPass.length >= 6 ? await provisionFirebaseEmailAccount(corpAuthEmail, rawPass) : null;
-    if (rawPass.length >= 6 && !provisionedUid) {
-      CloudErrorLogger.recordError(
-        'PROVISION_FIREBASE_AUTH',
-        `auth/users/${corpAuthEmail}`,
-        new Error('تعذر إنشاء حساب Firebase Auth تلقائياً للموظف الجديد (قد يكون البريد مستخدماً مسبقاً).')
-      );
-    }
+    const provisionedUid: string | null = null;
 
     const fullAccount: UserAccount = {
       id,

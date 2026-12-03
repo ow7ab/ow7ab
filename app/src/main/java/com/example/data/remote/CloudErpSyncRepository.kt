@@ -57,6 +57,18 @@ data class ServerHealthReport(
     val message: String
 )
 
+data class ClusterMemberAccess(
+    val exists: Boolean = false,
+    val active: Boolean = false,
+    val roleKey: String? = null,
+    val branch: String = "",
+    val userCode: String = "",
+    val isGlobalBranch: Boolean = false
+) {
+    val isAuthorized: Boolean
+        get() = exists && active && !roleKey.isNullOrBlank() && roleKey != "NONE"
+}
+
 class CloudErpSyncRepository(
     private val firestore: FirebaseFirestore,
     private val databaseId: String = "ai-studio-android-glassdro-d6052420-cbc0-47dd-8cdd-8caa5e6a7248"
@@ -65,6 +77,34 @@ class CloudErpSyncRepository(
         private const val TAG = "CloudErpSyncRepo"
         const val DEFAULT_CLUSTER = "PMP-ERP-MAIN-CLUSTER"
         const val DEPRECATED_V16_CLUSTER = "PMP-ERP-V16-CLUSTER"
+
+        private val VALID_RBAC_ROLE_KEYS = setOf(
+            "ADMIN", "MANAGER", "ACCOUNTANT", "DEPUTY_ACCOUNTANT", "EMPLOYEE"
+        )
+
+        private val GLOBAL_BRANCH_ALIASES = setOf(
+            "ALL",
+            "الكل",
+            "الإدارة العامة",
+            "جميع الفروع",
+            "كل الفروع",
+            "كل الفروع (السودان ومصر)",
+            "السودان ومصر"
+        )
+
+        fun normalizeRbacBranch(rawBranch: String?): String {
+            val clean = rawBranch?.trim().orEmpty()
+            return if (clean.isBlank() || clean in GLOBAL_BRANCH_ALIASES || clean.equals("ALL", ignoreCase = true)) {
+                "ALL"
+            } else {
+                clean
+            }
+        }
+
+        fun isGlobalBranchScope(rawBranch: String?): Boolean {
+            val clean = rawBranch?.trim().orEmpty()
+            return clean.isBlank() || clean in GLOBAL_BRANCH_ALIASES || clean.equals("ALL", ignoreCase = true)
+        }
 
         fun create(context: Context): CloudErpSyncRepository {
             runCatching {
@@ -757,67 +797,6 @@ class CloudErpSyncRepository(
         }
     }
 
-    suspend fun signInFirebaseWithCredentialsIfAvailable(
-        identity: String,
-        secret: String,
-        extraEmails: List<String> = emptyList()
-    ): com.google.firebase.auth.FirebaseUser? = withContext(Dispatchers.IO) {
-        if (secret.length < 4) return@withContext null
-        val candidates = (buildUsernameAuthEmailCandidates(identity) + extraEmails.map { it.trim().lowercase(Locale.ROOT) })
-            .filter { it.contains("@") }
-            .distinct()
-        if (candidates.isEmpty()) return@withContext null
-
-        val currentFb = runCatching { Firebase.auth.currentUser }.getOrNull()
-        if (currentFb != null && !currentFb.isAnonymous &&
-            currentFb.email?.trim()?.lowercase(Locale.ROOT) in candidates
-        ) {
-            return@withContext currentFb
-        }
-
-        com.example.util.UserSessionManager.suppressDestructiveResetOnSwitch = true
-        try {
-            for (emailCand in candidates) {
-                val res = runCatching {
-                    Firebase.auth.signInWithEmailAndPassword(emailCand, secret).await().user
-                }.getOrNull()
-                if (res != null) {
-                    runCatching { res.getIdToken(true).await() }
-                    return@withContext res
-                }
-            }
-        } finally {
-            com.example.util.UserSessionManager.suppressDestructiveResetOnSwitch = false
-        }
-        null
-    }
-
-    suspend fun provisionFirebaseEmailAccount(
-        authEmail: String,
-        rawSecret: String
-    ): String? = withContext(Dispatchers.IO) {
-        val cleanEmail = authEmail.trim().lowercase(Locale.ROOT)
-        val cleanPass = rawSecret.trim()
-        if (!cleanEmail.contains("@") || cleanPass.length < 6) return@withContext null
-        runCatching {
-            val appCtx = firestore.app.applicationContext
-            val provApp = com.google.firebase.FirebaseApp.getApps(appCtx)
-                .firstOrNull { it.name == "pmp-auth-provisioner" }
-                ?: com.google.firebase.FirebaseApp.initializeApp(appCtx, firestore.app.options, "pmp-auth-provisioner")
-            val provAuth = com.google.firebase.auth.FirebaseAuth.getInstance(provApp)
-            try {
-                val created = runCatching {
-                    provAuth.createUserWithEmailAndPassword(cleanEmail, cleanPass).await().user?.uid
-                }.getOrNull()
-                created ?: runCatching {
-                    provAuth.signInWithEmailAndPassword(cleanEmail, cleanPass).await().user?.uid
-                }.getOrNull()
-            } finally {
-                runCatching { provAuth.signOut() }
-            }
-        }.getOrNull()
-    }
-
     private fun safeId(raw: String, fallback: String): String {
         val cleaned = raw.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "-").trim('-')
         return if (cleaned.isNotBlank()) cleaned.take(100) else fallback
@@ -855,6 +834,7 @@ class CloudErpSyncRepository(
             corporateEmail.takeIf { it.contains("@") }
         ).distinct()
 
+        val normalizedBranch = normalizeRbacBranch(account.branch)
         var primaryEmailKey = ""
         for (email in emailsToRegister) {
             val emailKey = buildEmailDirectoryKey(email)
@@ -866,7 +846,7 @@ class CloudErpSyncRepository(
                         "userCode" to docUserCode,
                         "username" to account.username,
                         "roleKey" to roleKey,
-                        "branch" to account.branch.ifBlank { "الخرطوم" },
+                        "branch" to normalizedBranch,
                         "permissions" to account.permissions.ifBlank { "صلاحية العرض" },
                         "active" to account.active,
                         "updatedAt" to System.currentTimeMillis(),
@@ -898,7 +878,7 @@ class CloudErpSyncRepository(
                         put("username", account.username)
                         put("fullName", account.fullName)
                         put("roleKey", roleKey)
-                        put("branch", account.branch.ifBlank { "الخرطوم" })
+                        put("branch", normalizedBranch)
                         put("permissions", account.permissions.ifBlank { "صلاحية العرض" })
                         put("active", account.active)
                         if (primaryEmailKey.isNotEmpty()) put("emailKey", primaryEmailKey)
@@ -915,6 +895,39 @@ class CloudErpSyncRepository(
         }
     }
 
+    private fun parseClusterMemberAccess(snap: com.google.firebase.firestore.DocumentSnapshot?): ClusterMemberAccess {
+        if (snap == null || !snap.exists()) return ClusterMemberAccess()
+        val active = snap.getBoolean("active") == true
+        val roleKey = snap.safeString("roleKey")
+            ?.trim()
+            ?.uppercase(Locale.ROOT)
+            ?.takeIf { it in VALID_RBAC_ROLE_KEYS }
+        val branch = snap.safeString("branch")?.trim().orEmpty()
+        val userCode = snap.safeString("userCode")?.trim().orEmpty()
+        val isGlobal = roleKey == "ADMIN" || isGlobalBranchScope(branch)
+        return ClusterMemberAccess(
+            exists = true,
+            active = active,
+            roleKey = roleKey,
+            branch = branch,
+            userCode = userCode,
+            isGlobalBranch = isGlobal
+        )
+    }
+
+    suspend fun resolveClusterMemberAccess(
+        clusterCode: String,
+        uid: String
+    ): ClusterMemberAccess = withContext(Dispatchers.IO) {
+        val cleanCluster = safeId(clusterCode, DEFAULT_CLUSTER)
+        val cleanUid = safeId(uid, uid)
+        if (cleanUid.isBlank()) return@withContext ClusterMemberAccess()
+        val ref = clusterRef(cleanCluster).collection("cluster_members").document(cleanUid)
+        val snap = runCatching { ref.get(Source.SERVER).await() }
+            .getOrElse { runCatching { ref.get().await() }.getOrNull() }
+        parseClusterMemberAccess(snap)
+    }
+
     /**
      * يضمن وجود مستند عضوية `cluster_members/{uid}` للمستخدم المسجل عبر Firebase Auth
      * سواء عبر قفل المالك الأول `system_metadata/cluster_owner` أو دليل البريد المعتمد `email_directory`.
@@ -924,22 +937,24 @@ class CloudErpSyncRepository(
         account: UserAccountEntity?,
         fbUid: String?,
         fbEmail: String? = null
-    ) = withContext(Dispatchers.IO) {
-        val currentUser = getOrEnsureActiveFirebaseUser() ?: return@withContext
-        if (currentUser.isAnonymous) return@withContext
+    ): ClusterMemberAccess = withContext(Dispatchers.IO) {
+        val currentUser = getOrEnsureActiveFirebaseUser() ?: return@withContext ClusterMemberAccess()
+        if (currentUser.isAnonymous) return@withContext ClusterMemberAccess()
         val uid = fbUid?.takeIf { it.isNotBlank() } ?: currentUser.uid
-        if (uid.isBlank()) return@withContext
+        if (uid.isBlank()) return@withContext ClusterMemberAccess()
 
         val cleanCluster = safeId(clusterCode, DEFAULT_CLUSTER)
-        if (cleanCluster.equals(DEPRECATED_V16_CLUSTER, ignoreCase = true)) return@withContext
+        if (cleanCluster.equals(DEPRECATED_V16_CLUSTER, ignoreCase = true)) return@withContext ClusterMemberAccess()
         val cleanUid = safeId(uid, uid)
         val cRef = clusterRef(cleanCluster)
         val memberRef = cRef.collection("cluster_members").document(cleanUid)
 
         try {
-            val existing = runCatching { memberRef.get(Source.SERVER).await() }.getOrNull()
-            if (existing != null && existing.exists()) {
-                return@withContext
+            val existing = runCatching { memberRef.get(Source.SERVER).await() }
+                .getOrElse { runCatching { memberRef.get().await() }.getOrNull() }
+            val existingAccess = parseClusterMemberAccess(existing)
+            if (existingAccess.isAuthorized) {
+                return@withContext existingAccess
             }
 
             val resolvedEmail = (fbEmail?.takeIf { it.isNotBlank() }
@@ -962,7 +977,7 @@ class CloudErpSyncRepository(
 
             val canBootstrapAdmin = isVerifiedBootstrapEmail ||
                 ownerUid == cleanUid ||
-                (!ownerExists && (matchesAdminAccount || resolvedEmail == "oaw7ab@gmail.com" || resolvedEmail == "admin@pmp-paints.com"))
+                (!ownerExists && !existingAccess.exists && (matchesAdminAccount || resolvedEmail == "oaw7ab@gmail.com" || resolvedEmail == "admin@pmp-paints.com"))
 
             if (canBootstrapAdmin) {
                 val adminCode = account?.let { safeId(it.userCode, "USR-ADMIN") } ?: "USR-ADMIN"
@@ -988,16 +1003,24 @@ class CloudErpSyncRepository(
                         SetOptions.merge()
                     ).await()
                 }
-                return@withContext
+                return@withContext ClusterMemberAccess(
+                    exists = true,
+                    active = true,
+                    roleKey = "ADMIN",
+                    branch = "ALL",
+                    userCode = adminCode,
+                    isGlobalBranch = true
+                )
             }
 
-            // Always resolve pre-provisioned email_directory first to honor server-side RBAC rules
-            val candidateDirectoryEmails = listOfNotNull(
-                resolvedEmail.takeIf { it.contains("@") },
-                account?.let { resolveCorporateAuthEmail(it.username, it.phoneOrEmail) }?.takeIf { it.contains("@") }
-            ).distinct()
-            for (dirEmail in candidateDirectoryEmails) {
-                val emailKey = buildEmailDirectoryKey(dirEmail)
+            // If a member document already exists on server with active=false, respect server deactivation
+            if (existingAccess.exists) {
+                return@withContext existingAccess
+            }
+
+            // Self-claiming from email_directory requires verified email per firestore.rules (hasVerifiedEmail)
+            if (currentUser.isEmailVerified && resolvedEmail.contains("@")) {
+                val emailKey = buildEmailDirectoryKey(resolvedEmail)
                 val dirSnap = runCatching {
                     cRef.collection("email_directory").document(emailKey).get(Source.SERVER).await()
                 }.getOrNull()
@@ -1006,23 +1029,41 @@ class CloudErpSyncRepository(
                     if (isDirActive) {
                         val fallbackCode = account?.let { safeId(it.userCode, "USR-${it.id}") } ?: "EMP-${cleanUid.take(6)}"
                         val fallbackRoleKey = account?.let { resolveCanonicalRbacTier(it) } ?: "EMPLOYEE"
+                        val resolvedCode = dirSnap.safeString("userCode") ?: fallbackCode
+                        val resolvedRole = (dirSnap.safeString("roleKey") ?: fallbackRoleKey)
+                            .trim()
+                            .uppercase(Locale.ROOT)
+                            .takeIf { it in VALID_RBAC_ROLE_KEYS } ?: "EMPLOYEE"
+                        val resolvedBranch = normalizeRbacBranch(
+                            dirSnap.safeString("branch") ?: account?.branch?.ifBlank { "الخرطوم" } ?: "الخرطوم"
+                        )
+                        val resolvedPerms = dirSnap.safeString("permissions") ?: account?.permissions ?: "صلاحية العرض"
                         val payload = mapOf(
                             "uid" to cleanUid,
                             "emailKey" to emailKey,
-                            "userCode" to (dirSnap.safeString("userCode") ?: fallbackCode),
-                            "roleKey" to (dirSnap.safeString("roleKey") ?: fallbackRoleKey),
-                            "branch" to (dirSnap.safeString("branch") ?: account?.branch?.ifBlank { "الخرطوم" } ?: "الخرطوم"),
-                            "permissions" to (dirSnap.safeString("permissions") ?: account?.permissions ?: "صلاحية العرض"),
+                            "userCode" to resolvedCode,
+                            "roleKey" to resolvedRole,
+                            "branch" to resolvedBranch,
+                            "permissions" to resolvedPerms,
                             "active" to true,
                             "updatedAt" to System.currentTimeMillis()
                         )
                         memberRef.set(payload, SetOptions.merge()).await()
-                        return@withContext
+                        return@withContext ClusterMemberAccess(
+                            exists = true,
+                            active = true,
+                            roleKey = resolvedRole,
+                            branch = resolvedBranch,
+                            userCode = resolvedCode,
+                            isGlobalBranch = resolvedRole == "ADMIN" || isGlobalBranchScope(resolvedBranch)
+                        )
                     }
                 }
             }
+            existingAccess
         } catch (e: Exception) {
-            recordStructuredError("ENSURE_CLUSTER_MEMBER", "erp_clusters/$cleanCluster/cluster_members/$cleanUid", e)
+            Log.w(TAG, "Deferred/pending cluster member check for $cleanUid: ${e.message}")
+            parseClusterMemberAccess(runCatching { memberRef.get().await() }.getOrNull())
         }
     }
 
@@ -1030,17 +1071,8 @@ class CloudErpSyncRepository(
         clusterCode: String,
         uid: String
     ): String? = withContext(Dispatchers.IO) {
-        val cleanCluster = safeId(clusterCode, DEFAULT_CLUSTER)
-        val cleanUid = safeId(uid, uid)
-        if (cleanUid.isBlank()) return@withContext null
-        val ref = clusterRef(cleanCluster).collection("cluster_members").document(cleanUid)
-        val snap = runCatching { ref.get(Source.SERVER).await() }
-            .getOrElse { runCatching { ref.get().await() }.getOrNull() }
-        if (snap != null && snap.exists() && snap.getBoolean("active") != false) {
-            snap.safeString("roleKey")?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
-        } else {
-            null
-        }
+        val access = resolveClusterMemberAccess(clusterCode, uid)
+        if (access.isAuthorized) access.roleKey else null
     }
 
     /**
@@ -1737,10 +1769,9 @@ class CloudErpSyncRepository(
             val cleanIdentity = com.example.util.PasswordSecurityUtil.normalizeLoginIdentity(identity)
             val cleanSecret = com.example.util.PasswordSecurityUtil.normalizeDigitsAndControlChars(passwordOrPin)
 
-            // Authenticate via Firebase Auth Email/Password first when logged out or switching accounts
-            val fbUser = signInFirebaseWithCredentialsIfAvailable(cleanIdentity, cleanSecret)
-                ?: getOrEnsureActiveFirebaseUser()
-                ?: throw Exception("تعذر المصادقة السحابية حالياً — يرجى إدخال بريد إلكتروني وكلمة مرور صحيحة (6 خانات فأكثر) أو ربط حساب Google أولاً.")
+            // Require an active non-anonymous Google Sign-In Firebase session before querying cloud user_accounts
+            val fbUser = getOrEnsureActiveFirebaseUser()
+                ?: throw Exception("الحساب غير مسجل محلياً — يرجى ربط الجهاز بحساب Google المعتمد عبر زر تسجيل الدخول عبر Google مرة واحدة لمزامنة الحسابات.")
             if (fbUser.isAnonymous) {
                 throw Exception("لا يمكن تسجيل الدخول بجلسة مجهولة.")
             }
@@ -3251,11 +3282,12 @@ class CloudErpSyncRepository(
                 } ?: fbCurrentUser.email?.let { em ->
                     localUsers.firstOrNull { it.phoneOrEmail.equals(em, ignoreCase = true) }
                 }
-                ensureOwnClusterMemberRegistration(cleanCluster, activeLocalAcc, fbCurrentUser.uid, fbCurrentUser.email)
-                resolveClusterMemberRoleKey(cleanCluster, fbCurrentUser.uid)
-                    ?: throw SecurityException(
-                        "الحساب الحالي (${fbCurrentUser.email ?: fbCurrentUser.uid.take(8)}) غير مربوط بدليل عضوية الكلاستر (cluster_members) على السيرفر."
+                val memberAccess = ensureOwnClusterMemberRegistration(cleanCluster, activeLocalAcc, fbCurrentUser.uid, fbCurrentUser.email)
+                if (!memberAccess.isAuthorized) {
+                    throw SecurityException(
+                        "الحساب الحالي (${fbCurrentUser.email ?: fbCurrentUser.uid.take(8)}) غير مفعل أو غير مربوط بدليل عضوية الكلاستر (cluster_members) على السيرفر."
                     )
+                }
 
                 var restoredCount = 0
                 val cRef = clusterRef(cleanCluster)
@@ -3268,7 +3300,7 @@ class CloudErpSyncRepository(
                 runCatching {
                     val epochSnap = cRef.collection("system_metadata").document("cluster_epoch").get().await()
                     val epochTime = epochSnap.getLong("wipeTimestamp") ?: 0L
-                    val tombSnap = cRef.collection("deleted_records").get().await()
+                    val tombSnap = fetchCollectionQuerySnapshotBranchAware(cRef, "deleted_records", memberAccess)
                     val remTombstones = tombSnap.documents.mapNotNull { it.data }
                     DeletedRecordsRegistry.mergeRemoteTombstones(remTombstones, epochTime)
                     DeletedRecordsRegistry.syncWithDao(dao)
@@ -3277,7 +3309,7 @@ class CloudErpSyncRepository(
 
             // 1. Fetch Invoices from Server with deduplication & tombstone shield
             val localInvoices = dao.getInvoicesDirect()
-            val invSnapshot = cRef.collection("invoices").get().await()
+            val invSnapshot = fetchCollectionQuerySnapshotBranchAware(cRef, "invoices", memberAccess)
             val restoredInvoices = mutableListOf<InvoiceEntity>()
             val restoredItems = mutableListOf<InvoiceItemEntity>()
             val restoredPayments = mutableListOf<InvoicePaymentEntity>()
@@ -3362,7 +3394,7 @@ class CloudErpSyncRepository(
             // 2. Fetch Movements from Server with Web-parity deduplication, Room ID collision guard & demo-seed purge
             val localMovements = dao.getMovementsDirect()
             val usedMovIds = localMovements.map { it.id }.toMutableSet()
-            val movSnapshot = cRef.collection("movements").get().await()
+            val movSnapshot = fetchCollectionQuerySnapshotBranchAware(cRef, "movements", memberAccess)
             val pulledDocIds = HashSet<String>(movSnapshot.documents.size)
             val pulledRefs = HashSet<String>(movSnapshot.documents.size)
 
@@ -3462,7 +3494,7 @@ class CloudErpSyncRepository(
             }
 
             // 3. Fetch Transfers from Server with tombstone shield
-            val trfSnapshot = cRef.collection("transfers").get().await()
+            val trfSnapshot = fetchCollectionQuerySnapshotBranchAware(cRef, "transfers", memberAccess)
             val restoredTransfers = trfSnapshot.documents.mapNotNull { doc ->
                 val trfId = doc.getLong("id") ?: 0L
                 val trfRef = doc.getString("reference")?.trim().orEmpty()
@@ -3501,7 +3533,7 @@ class CloudErpSyncRepository(
 
             // 4. Fetch Customers from Server with deduplication & tombstone shield
             val localCustomers = dao.getCustomersDirect()
-            val custSnapshot = cRef.collection("customers").get().await()
+            val custSnapshot = fetchCollectionQuerySnapshotBranchAware(cRef, "customers", memberAccess)
             val restoredCustomers = custSnapshot.documents.mapNotNull { doc ->
                 val name = doc.getString("name") ?: "عميل"
                 val existingCust = localCustomers.firstOrNull { it.name.trim().equals(name.trim(), ignoreCase = true) }
@@ -3530,7 +3562,7 @@ class CloudErpSyncRepository(
 
             // 5. Fetch Products from Server with deduplication & tombstone shield
             val localProducts = dao.getProductsDirect()
-            val prodSnapshot = cRef.collection("products").get().await()
+            val prodSnapshot = fetchCollectionQuerySnapshotBranchAware(cRef, "products", memberAccess)
             val restoredProducts = prodSnapshot.documents.mapNotNull { doc ->
                 val sku = doc.getString("sku") ?: ""
                 val name = doc.getString("name") ?: "منتج"
@@ -3620,7 +3652,7 @@ class CloudErpSyncRepository(
                 }
             }
             val localWh = dao.getWarehousesDirect()
-            val whSnapshot = cRef.collection("warehouses").get().await()
+            val whSnapshot = fetchCollectionQuerySnapshotBranchAware(cRef, "warehouses", memberAccess)
             val restoredWarehouses = whSnapshot.documents.mapNotNull { doc ->
                 val name = doc.getString("name")?.trim() ?: return@mapNotNull null
                 if (name.isBlank()) return@mapNotNull null
@@ -3677,7 +3709,7 @@ class CloudErpSyncRepository(
                 }
             }
             val localCb = dao.getCashboxesDirect()
-            val cbSnapshot = cRef.collection("cashboxes").get().await()
+            val cbSnapshot = fetchCollectionQuerySnapshotBranchAware(cRef, "cashboxes", memberAccess)
             val restoredCashboxes = cbSnapshot.documents.mapNotNull { doc ->
                 val name = doc.getString("name")?.trim() ?: return@mapNotNull null
                 if (name.isBlank()) return@mapNotNull null
@@ -3706,7 +3738,7 @@ class CloudErpSyncRepository(
             }
 
             // 7. Fetch Factory Items & Raw Materials (Egypt Linked)
-            val fiSnapshot = cRef.collection("factory_items").get().await()
+            val fiSnapshot = fetchCollectionQuerySnapshotBranchAware(cRef, "factory_items", memberAccess)
             val restoredFactoryItems = fiSnapshot.documents.mapNotNull { doc ->
                 val id = doc.getLong("id") ?: return@mapNotNull null
                 val name = doc.getString("name") ?: "خامة"
@@ -3742,7 +3774,7 @@ class CloudErpSyncRepository(
             }
 
             // 8. Fetch Factory Moves (with tombstone & epoch shield)
-            val fmSnapshot = cRef.collection("factory_moves").get().await()
+            val fmSnapshot = fetchCollectionQuerySnapshotBranchAware(cRef, "factory_moves", memberAccess)
             val restoredFactoryMoves = fmSnapshot.documents.mapNotNull { doc ->
                 val id = doc.getLong("id") ?: return@mapNotNull null
                 val createdAt = doc.getLong("createdAt") ?: 0L
@@ -3778,10 +3810,10 @@ class CloudErpSyncRepository(
             }
 
             // 8b & 8c. Restore Chemical Formulations & Daily Production Batches
-            restoredCount += restoreLabAndBatchesFromCloud(cRef, dao)
+            restoredCount += restoreLabAndBatchesFromCloud(cRef, dao, memberAccess)
 
             // 9 & 10. Restore Stock Moves & Halfa Invoices
-            restoredCount += restoreStockMovesAndHalfaInvoicesFromCloud(cRef, dao)
+            restoredCount += restoreStockMovesAndHalfaInvoicesFromCloud(cRef, dao, memberAccess)
 
             // 10b. Restore Phase 2 Packaging Rules, Inventory Movements, Balances & Transfers
             val resolvedInvDao = invDao ?: runCatching {
@@ -3836,12 +3868,13 @@ class CloudErpSyncRepository(
 
     private suspend fun restoreLabAndBatchesFromCloud(
         cRef: com.google.firebase.firestore.DocumentReference,
-        dao: PmpDao
+        dao: PmpDao,
+        memberAccess: ClusterMemberAccess = ClusterMemberAccess()
     ): Int {
         var restoredCount = 0
         // 8b. Fetch Chemical Formulations from Cloud (with RBAC/permission graceful fallback to non-secret summaries)
-        val formSnapshot = runCatching { cRef.collection("lab_formulations").get().await() }.getOrNull()
-            ?: runCatching { cRef.collection("lab_formula_summaries").get().await() }.getOrNull()
+        val formSnapshot = runCatching { fetchCollectionQuerySnapshotBranchAware(cRef, "lab_formulations", memberAccess) }.getOrNull()
+            ?: runCatching { fetchCollectionQuerySnapshotBranchAware(cRef, "lab_formula_summaries", memberAccess) }.getOrNull()
         val restoredFormulations = formSnapshot?.documents.orEmpty().mapNotNull { doc ->
             val id = doc.getLong("id") ?: return@mapNotNull null
             val fNo = doc.getString("formulaNo") ?: doc.id
@@ -3903,7 +3936,7 @@ class CloudErpSyncRepository(
         }
 
         // 8c. Fetch Daily Production Batches from Cloud (with tombstone & epoch shield)
-        val batchSnapshot = cRef.collection("paint_batches").get().await()
+        val batchSnapshot = fetchCollectionQuerySnapshotBranchAware(cRef, "paint_batches", memberAccess)
         val restoredBatches = batchSnapshot.documents.mapNotNull { doc ->
             val id = doc.getLong("id") ?: return@mapNotNull null
             val bNo = doc.getString("batchNumber") ?: doc.id
@@ -3955,12 +3988,13 @@ class CloudErpSyncRepository(
 
     private suspend fun restoreStockMovesAndHalfaInvoicesFromCloud(
         cRef: com.google.firebase.firestore.DocumentReference,
-        dao: PmpDao
+        dao: PmpDao,
+        memberAccess: ClusterMemberAccess = ClusterMemberAccess()
     ): Int {
         var restoredCount = 0
         // 9. Fetch Stock Moves (with tombstone shield & deleted-product/warehouse cleanup)
         val currentProdIds = dao.getProductsDirect().map { it.id }.toSet()
-        val smSnapshot = cRef.collection("stock_moves").get().await()
+        val smSnapshot = fetchCollectionQuerySnapshotBranchAware(cRef, "stock_moves", memberAccess)
         val restoredStockMoves = smSnapshot.documents.mapNotNull { doc ->
             val id = doc.getLong("id") ?: return@mapNotNull null
             val prodId = doc.getLong("productId") ?: 0L
@@ -3996,7 +4030,7 @@ class CloudErpSyncRepository(
         }
 
         // 10. Fetch Halfa & Egypt Invoices (with tombstone & epoch shield)
-        val hiSnapshot = cRef.collection("halfa_invoices").get().await()
+        val hiSnapshot = fetchCollectionQuerySnapshotBranchAware(cRef, "halfa_invoices", memberAccess)
         val restoredHalfaInvoices = hiSnapshot.documents.mapNotNull { doc ->
             val id = doc.getLong("id") ?: return@mapNotNull null
             val invNo = doc.getString("invoiceNo") ?: "HINV-$id"
@@ -5051,6 +5085,34 @@ class CloudErpSyncRepository(
         return restored
     }
 
+    private suspend fun fetchCollectionQuerySnapshotBranchAware(
+        cRef: com.google.firebase.firestore.DocumentReference,
+        colName: String,
+        memberAccess: ClusterMemberAccess,
+        src: com.google.firebase.firestore.Source = com.google.firebase.firestore.Source.DEFAULT
+    ): com.google.firebase.firestore.QuerySnapshot {
+        val colRef = cRef.collection(colName)
+        return try {
+            colRef.get(src).await()
+        } catch (e: FirebaseFirestoreException) {
+            if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED &&
+                !memberAccess.isGlobalBranch &&
+                memberAccess.branch.isNotBlank()
+            ) {
+                colRef.whereEqualTo("branch", memberAccess.branch).get(src).await()
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private suspend fun fetchCollectionCountBranchAware(
+        cRef: com.google.firebase.firestore.DocumentReference,
+        colName: String,
+        src: com.google.firebase.firestore.Source,
+        memberAccess: ClusterMemberAccess
+    ): Int = fetchCollectionQuerySnapshotBranchAware(cRef, colName, memberAccess, src).size()
+
     /**
      * Performs a server diagnostics health check using Source.SERVER (no stale local cache)
      * to verify connection stability and response latency.
@@ -5061,8 +5123,8 @@ class CloudErpSyncRepository(
         val cleanCluster = safeId(clusterCode, DEFAULT_CLUSTER)
         val endpointUrl = "https://firestore.googleapis.com/v1/projects/$projectId/databases/$databaseId/documents/erp_clusters/$cleanCluster"
 
-        val fbUser = runCatching { Firebase.auth.currentUser }.getOrNull()
-        if (fbUser == null) {
+        val fbUser = getOrEnsureActiveFirebaseUser()
+        if (fbUser == null || fbUser.isAnonymous) {
             return@withContext ServerHealthReport(
                 isOnline = false,
                 endpoint = endpointUrl,
@@ -5080,19 +5142,37 @@ class CloudErpSyncRepository(
         }
 
         try {
-            runCatching { ensureOwnClusterMemberRegistration(cleanCluster, null, fbUser.uid, fbUser.email) }
-            val roleKey = runCatching { resolveClusterMemberRoleKey(cleanCluster, fbUser.uid) }.getOrNull()
+            val memberAccess = ensureOwnClusterMemberRegistration(cleanCluster, null, fbUser.uid, fbUser.email)
+            if (!memberAccess.isAuthorized) {
+                val latency = System.currentTimeMillis() - start
+                val pendingMsg = if (!memberAccess.exists) {
+                    "بانتظار اعتماد وتفعيل عضوية الحساب في السيرفر (cluster_members)"
+                } else {
+                    "عضوية الحساب مسجلة على السيرفر ولكنها غير مفعلة حالياً"
+                }
+                return@withContext ServerHealthReport(
+                    isOnline = false,
+                    endpoint = endpointUrl,
+                    projectId = projectId,
+                    databaseId = databaseId,
+                    clusterCode = cleanCluster,
+                    responseTimeMs = latency,
+                    cloudInvoicesCount = 0,
+                    cloudMovementsCount = 0,
+                    cloudCustomersCount = 0,
+                    cloudUsersCount = 0,
+                    cloudProductsCount = 0,
+                    message = pendingMsg
+                )
+            }
+
+            val roleKey = memberAccess.roleKey
             val cRef = clusterRef(cleanCluster)
             val src = com.google.firebase.firestore.Source.SERVER
-            val invCountTask = cRef.collection("invoices").get(src)
-            val movCountTask = cRef.collection("movements").get(src)
-            val prodCountTask = cRef.collection("products").get(src)
-            val custCountTask = cRef.collection("customers").get(src)
-
-            val invCount = invCountTask.await().size()
-            val movCount = movCountTask.await().size()
-            val prodCount = prodCountTask.await().size()
-            val custCount = custCountTask.await().size()
+            val invCount = fetchCollectionCountBranchAware(cRef, "invoices", src, memberAccess)
+            val movCount = fetchCollectionCountBranchAware(cRef, "movements", src, memberAccess)
+            val prodCount = fetchCollectionCountBranchAware(cRef, "products", src, memberAccess)
+            val custCount = fetchCollectionCountBranchAware(cRef, "customers", src, memberAccess)
             val userCount = if (roleKey == "ADMIN" || roleKey == "MANAGER") {
                 runCatching { cRef.collection("user_accounts").get(src).await().size() }.getOrDefault(0)
             } else {
@@ -5266,20 +5346,47 @@ class CloudErpSyncRepository(
                     remediationHint = "سجّل الدخول بحساب Google المعتمد ثم أعد فحص الاتصال."
                 )
             } else {
-                runCatching { ensureOwnClusterMemberRegistration(cleanCluster, null, fbUser.uid, fbUser.email) }
-                val snap = clusterRef(cleanCluster)
-                    .collection("warehouses")
-                    .limit(1)
-                    .get(com.google.firebase.firestore.Source.SERVER)
-                    .await()
-                val latency = System.currentTimeMillis() - start
-                ServiceProbeResult(
-                    probeId = ServiceProbeId.FIRESTORE,
-                    ok = true,
-                    measured = true,
-                    latencyMs = latency,
-                    detail = "قراءة Source.SERVER ناجحة (${latency}ms • مستندات: ${snap.size()})"
-                )
+                val memberAccess = runCatching {
+                    ensureOwnClusterMemberRegistration(cleanCluster, null, fbUser.uid, fbUser.email)
+                }.getOrDefault(ClusterMemberAccess())
+                if (!memberAccess.isAuthorized) {
+                    val latency = System.currentTimeMillis() - start
+                    ServiceProbeResult(
+                        probeId = ServiceProbeId.FIRESTORE,
+                        ok = false,
+                        measured = true,
+                        latencyMs = latency,
+                        detail = if (!memberAccess.exists) {
+                            "بانتظار اعتماد وتفعيل عضوية الحساب في السيرفر (cluster_members)"
+                        } else {
+                            "عضوية الحساب مسجلة في الكلاستر ولكنها غير مفعلة حالياً"
+                        },
+                        remediationHint = "فعّل عضوية الحساب في cluster_members أو سجّل بحساب مدير معتمد ثم أعد الفحص."
+                    )
+                } else {
+                    val whRef = clusterRef(cleanCluster).collection("warehouses")
+                    val snap = try {
+                        whRef.limit(1).get(com.google.firebase.firestore.Source.SERVER).await()
+                    } catch (e: FirebaseFirestoreException) {
+                        if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED &&
+                            !memberAccess.isGlobalBranch &&
+                            memberAccess.branch.isNotBlank()
+                        ) {
+                            whRef.whereEqualTo("branch", memberAccess.branch).limit(1)
+                                .get(com.google.firebase.firestore.Source.SERVER).await()
+                        } else {
+                            throw e
+                        }
+                    }
+                    val latency = System.currentTimeMillis() - start
+                    ServiceProbeResult(
+                        probeId = ServiceProbeId.FIRESTORE,
+                        ok = true,
+                        measured = true,
+                        latencyMs = latency,
+                        detail = "قراءة Source.SERVER ناجحة (${latency}ms • مستندات: ${snap.size()})"
+                    )
+                }
             }
         } catch (e: Exception) {
             val latency = System.currentTimeMillis() - start
@@ -5320,14 +5427,24 @@ class CloudErpSyncRepository(
                     .get(com.google.firebase.firestore.Source.SERVER)
                     .await()
                 val latency = System.currentTimeMillis() - start
-                if (memberSnap.exists()) {
-                    val cloudRole = memberSnap.safeString("roleKey") ?: actor?.role ?: "MEMBER"
+                val memberAccess = parseClusterMemberAccess(memberSnap)
+                if (memberAccess.isAuthorized) {
+                    val cloudRole = memberAccess.roleKey?.ifBlank { actor?.role ?: "MEMBER" } ?: (actor?.role ?: "MEMBER")
                     ServiceProbeResult(
                         probeId = ServiceProbeId.RBAC_POLICY,
                         ok = true,
                         measured = true,
                         latencyMs = latency,
                         detail = "عضوية RBAC مفعلة على الخادم ($cloudRole)"
+                    )
+                } else if (memberSnap.exists()) {
+                    ServiceProbeResult(
+                        probeId = ServiceProbeId.RBAC_POLICY,
+                        ok = false,
+                        measured = true,
+                        latencyMs = latency,
+                        detail = "المستند cluster_members/${fbUser.uid.take(8)} مسجل ولكنه غير مفعل (active=false)",
+                        remediationHint = CloudErrorCategory.PERMISSION_DENIED.remediationHint
                     )
                 } else {
                     ServiceProbeResult(
@@ -5946,9 +6063,53 @@ class CloudErpSyncRepository(
         awaitClose { listener.remove() }
     }
 
+    private fun registerBranchAwareCollectionListener(
+        collectionRef: com.google.firebase.firestore.CollectionReference,
+        memberAccess: ClusterMemberAccess,
+        activeListeners: MutableList<com.google.firebase.firestore.ListenerRegistration>,
+        onFailure: (com.google.firebase.firestore.FirebaseFirestoreException) -> Unit = { error ->
+            updateCollectionSyncMetadata(collectionRef.id, hasPendingWrites = false, fromCache = true, docCount = 0, errorMsg = error.message)
+        },
+        onData: (com.google.firebase.firestore.QuerySnapshot) -> Unit
+    ) {
+        var currentReg: com.google.firebase.firestore.ListenerRegistration? = null
+        fun attach(branchScoped: Boolean) {
+            val query: com.google.firebase.firestore.Query = if (branchScoped) {
+                collectionRef.whereEqualTo("branch", memberAccess.branch)
+            } else {
+                collectionRef
+            }
+            val reg = query.addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
+                if (error != null) {
+                    if (!branchScoped &&
+                        error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED &&
+                        !memberAccess.isGlobalBranch &&
+                        memberAccess.branch.isNotBlank()
+                    ) {
+                        currentReg?.let { old ->
+                            activeListeners.remove(old)
+                            runCatching { old.remove() }
+                        }
+                        attach(branchScoped = true)
+                        return@addSnapshotListener
+                    }
+                    onFailure(error)
+                    return@addSnapshotListener
+                }
+                if (snapshot != null) {
+                    onData(snapshot)
+                }
+            }
+            currentReg = reg
+            activeListeners.add(reg)
+        }
+        attach(branchScoped = false)
+    }
+
     /**
      * Real-time multi-user listener for ERP operational collections (invoices, movements, customers)
-     * so changes made by any connected user appear live on all other devices.
+     * gated safely behind live cluster_members/{uid} verification so unprovisioned or inactive
+     * accounts never trigger premature PERMISSION_DENIED listener breakage.
      */
     fun observeClusterErpDataRealtime(
         clusterCode: String,
@@ -5959,33 +6120,51 @@ class CloudErpSyncRepository(
         operationsDao: OperationsDao? = null
     ): Flow<Int> = callbackFlow {
         val fbUser = runCatching { Firebase.auth.currentUser }.getOrNull()
-        if (fbUser == null) {
+        if (fbUser == null || fbUser.isAnonymous) {
             close()
             return@callbackFlow
         }
-        val cRef = clusterRef(clusterCode)
+        val cleanCluster = safeId(clusterCode, DEFAULT_CLUSTER)
+        val cleanUid = safeId(fbUser.uid, fbUser.uid)
+        val cRef = clusterRef(cleanCluster)
+        val activeListeners = java.util.Collections.synchronizedList(mutableListOf<com.google.firebase.firestore.ListenerRegistration>())
+        var activeAccess: ClusterMemberAccess? = null
+        var attemptedBootstrap = false
 
-        // 0. الاستماع لشواهد الحذف وعصر النظام (cluster_epoch) في السحابة وتطهير أي سجل محذوف فورياً
-        val epochListener = cRef.collection("system_metadata").document("cluster_epoch")
-            .addSnapshotListener { docSnap, error ->
-                if (error == null && docSnap != null && docSnap.exists()) {
-                    val wipeTs = docSnap.getLong("wipeTimestamp") ?: 0L
-                    if (wipeTs > 0L) {
-                        scope.launch(Dispatchers.IO + syncExceptionHandler) {
-                            runCatching {
-                                DeletedRecordsRegistry.setClusterEpoch(wipeTs, docSnap.safeString("wipedBy") ?: "SYSTEM_WIPE")
-                                PmpDatabase.purgeTombstonedRecordsLocally(dao)
-                                DatabaseBackupManager.saveLocalSnapshot(firestore.app.applicationContext, dao)
-                                trySend(1)
+        fun detachOperationalListeners() {
+            synchronized(activeListeners) {
+                activeListeners.forEach { reg -> runCatching { reg.remove() } }
+                activeListeners.clear()
+            }
+        }
+
+        fun attachOperationalListeners(memberAccess: ClusterMemberAccess) {
+            // 0. الاستماع لشواهد الحذف وعصر النظام (cluster_epoch) في السحابة وتطهير أي سجل محذوف فورياً
+            val epochListener = cRef.collection("system_metadata").document("cluster_epoch")
+                .addSnapshotListener { docSnap, error ->
+                    if (error == null && docSnap != null && docSnap.exists()) {
+                        val wipeTs = docSnap.getLong("wipeTimestamp") ?: 0L
+                        if (wipeTs > 0L) {
+                            scope.launch(Dispatchers.IO + syncExceptionHandler) {
+                                runCatching {
+                                    DeletedRecordsRegistry.setClusterEpoch(wipeTs, docSnap.safeString("wipedBy") ?: "SYSTEM_WIPE")
+                                    PmpDatabase.purgeTombstonedRecordsLocally(dao)
+                                    DatabaseBackupManager.saveLocalSnapshot(firestore.app.applicationContext, dao)
+                                    trySend(1)
+                                }
                             }
                         }
                     }
                 }
-            }
+            activeListeners.add(epochListener)
 
-        val tombListener = cRef.collection("deleted_records")
-            .addSnapshotListener { snapshot, error ->
-                if (error == null && snapshot != null && !snapshot.isEmpty) {
+            registerBranchAwareCollectionListener(
+                collectionRef = cRef.collection("deleted_records"),
+                memberAccess = memberAccess,
+                activeListeners = activeListeners,
+                onFailure = { /* Keep quiet if optional */ }
+            ) { snapshot ->
+                if (!snapshot.isEmpty) {
                     scope.launch(Dispatchers.IO + syncExceptionHandler) {
                         try {
                             val tombstones = snapshot.documents.mapNotNull { it.data }
@@ -6003,704 +6182,685 @@ class CloudErpSyncRepository(
                 }
             }
 
-        val invListener = cRef.collection("invoices")
-            .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
-                if (error != null) {
-                    updateCollectionSyncMetadata("invoices", hasPendingWrites = false, fromCache = true, docCount = 0, errorMsg = error.message)
-                    return@addSnapshotListener
-                }
-                if (snapshot != null) {
-                    updateCollectionSyncMetadata(
-                        collectionName = "invoices",
-                        hasPendingWrites = snapshot.metadata.hasPendingWrites(),
-                        fromCache = snapshot.metadata.isFromCache(),
-                        docCount = snapshot.size()
-                    )
-                    scope.launch(Dispatchers.IO + syncExceptionHandler) {
-                        try {
-                            for (dc in snapshot.documentChanges) {
-                                if (dc.type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
-                                    val invId = dc.document.safeLong("id")
-                                    if (invId != null) {
-                                        dao.deleteInvoiceById(invId)
-                                    }
+            registerBranchAwareCollectionListener(
+                collectionRef = cRef.collection("invoices"),
+                memberAccess = memberAccess,
+                activeListeners = activeListeners
+            ) { snapshot ->
+                updateCollectionSyncMetadata(
+                    collectionName = "invoices",
+                    hasPendingWrites = snapshot.metadata.hasPendingWrites(),
+                    fromCache = snapshot.metadata.isFromCache(),
+                    docCount = snapshot.size()
+                )
+                scope.launch(Dispatchers.IO + syncExceptionHandler) {
+                    try {
+                        for (dc in snapshot.documentChanges) {
+                            if (dc.type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
+                                val invId = dc.document.safeLong("id")
+                                if (invId != null) {
+                                    dao.deleteInvoiceById(invId)
                                 }
                             }
-                            if (!snapshot.isEmpty) {
-                                val restoredInvoices = mutableListOf<InvoiceEntity>()
-                                val restoredItems = mutableListOf<InvoiceItemEntity>()
-                                val restoredPayments = mutableListOf<InvoicePaymentEntity>()
+                        }
+                        if (!snapshot.isEmpty) {
+                            val restoredInvoices = mutableListOf<InvoiceEntity>()
+                            val restoredItems = mutableListOf<InvoiceItemEntity>()
+                            val restoredPayments = mutableListOf<InvoicePaymentEntity>()
 
-                                for (doc in snapshot.documents) {
-                                    val invId = doc.safeLong("id") ?: continue
-                                    val invNo = doc.safeString("invoiceNo") ?: doc.id
+                            for (doc in snapshot.documents) {
+                                val invId = doc.safeLong("id") ?: continue
+                                val invNo = doc.safeString("invoiceNo") ?: doc.id
 
-                                    val isDel = DeletedRecordsRegistry.isDeleted("invoices", invId) ||
-                                        DeletedRecordsRegistry.isDeleted("invoices", invNo) ||
-                                        DeletedRecordsRegistry.isDeleted("invoices", doc.id)
-                                    if (isDel) {
-                                        runCatching { doc.reference.delete() }
-                                        dao.deleteInvoiceById(invId)
-                                        continue
-                                    }
+                                val isDel = DeletedRecordsRegistry.isDeleted("invoices", invId) ||
+                                    DeletedRecordsRegistry.isDeleted("invoices", invNo) ||
+                                    DeletedRecordsRegistry.isDeleted("invoices", doc.id)
+                                if (isDel) {
+                                    runCatching { doc.reference.delete() }
+                                    dao.deleteInvoiceById(invId)
+                                    continue
+                                }
 
-                                    restoredInvoices.add(
-                                        InvoiceEntity(
-                                            id = invId,
-                                            invoiceNo = invNo,
-                                            customerId = doc.safeLong("customerId") ?: 1L,
-                                            customerName = doc.safeString("customerName") ?: "عميل",
-                                            invoiceDate = doc.safeString("invoiceDate") ?: "2026-10-26",
-                                            currency = doc.safeString("currency") ?: "SDG",
-                                            subtotal = doc.safeDouble("subtotal") ?: 0.0,
-                                            discount = doc.safeDouble("discount") ?: 0.0,
-                                            total = doc.safeDouble("total") ?: 0.0,
-                                            notes = doc.safeString("notes") ?: "",
-                                            status = doc.safeString("status") ?: "active",
-                                            cancelReason = doc.safeString("cancelReason"),
-                                            createdBy = doc.safeString("createdBy") ?: "المدير"
+                                restoredInvoices.add(
+                                    InvoiceEntity(
+                                        id = invId,
+                                        invoiceNo = invNo,
+                                        customerId = doc.safeLong("customerId") ?: 1L,
+                                        customerName = doc.safeString("customerName") ?: "عميل",
+                                        invoiceDate = doc.safeString("invoiceDate") ?: "2026-10-26",
+                                        currency = doc.safeString("currency") ?: "SDG",
+                                        subtotal = doc.safeDouble("subtotal") ?: 0.0,
+                                        discount = doc.safeDouble("discount") ?: 0.0,
+                                        total = doc.safeDouble("total") ?: 0.0,
+                                        notes = doc.safeString("notes") ?: "",
+                                        status = doc.safeString("status") ?: "active",
+                                        cancelReason = doc.safeString("cancelReason"),
+                                        createdBy = doc.safeString("createdBy") ?: "المدير"
+                                    )
+                                )
+                                val rawItems = doc.get("items") as? List<Map<String, Any>>
+                                rawItems?.forEachIndexed { idx, itemMap ->
+                                    val itemId = (itemMap["id"] as? Number)?.toLong()?.takeIf { it > 0 } ?: (invId * 100 + idx + 1)
+                                    restoredItems.add(
+                                        InvoiceItemEntity(
+                                            id = itemId,
+                                            invoiceId = invId,
+                                            description = itemMap["description"] as? String ?: "بند فاتورة",
+                                            quantity = (itemMap["quantity"] as? Number)?.toDouble() ?: 1.0,
+                                            unitPrice = (itemMap["unitPrice"] as? Number)?.toDouble() ?: 0.0,
+                                            lineTotal = (itemMap["lineTotal"] as? Number)?.toDouble() ?: 0.0,
+                                            productId = (itemMap["productId"] as? Number)?.toLong()?.takeIf { it > 0 },
+                                            warehouseId = (itemMap["warehouseId"] as? Number)?.toLong()?.takeIf { it > 0 }
                                         )
                                     )
-                                    val rawItems = doc.get("items") as? List<Map<String, Any>>
-                                    rawItems?.forEachIndexed { idx, itemMap ->
-                                        val itemId = (itemMap["id"] as? Number)?.toLong()?.takeIf { it > 0 } ?: (invId * 100 + idx + 1)
-                                        restoredItems.add(
-                                            InvoiceItemEntity(
-                                                id = itemId,
-                                                invoiceId = invId,
-                                                description = itemMap["description"] as? String ?: "بند فاتورة",
-                                                quantity = (itemMap["quantity"] as? Number)?.toDouble() ?: 1.0,
-                                                unitPrice = (itemMap["unitPrice"] as? Number)?.toDouble() ?: 0.0,
-                                                lineTotal = (itemMap["lineTotal"] as? Number)?.toDouble() ?: 0.0,
-                                                productId = (itemMap["productId"] as? Number)?.toLong()?.takeIf { it > 0 },
-                                                warehouseId = (itemMap["warehouseId"] as? Number)?.toLong()?.takeIf { it > 0 }
-                                            )
-                                        )
-                                    }
-                                    val rawPays = doc.get("payments") as? List<Map<String, Any>>
-                                    rawPays?.forEachIndexed { idx, payMap ->
-                                        val payId = (payMap["id"] as? Number)?.toLong()?.takeIf { it > 0 } ?: (invId * 100 + idx + 1)
-                                        restoredPayments.add(
-                                            InvoicePaymentEntity(
-                                                id = payId,
-                                                invoiceId = invId,
-                                                payDate = payMap["payDate"] as? String ?: "2026-10-26",
-                                                cashbox = payMap["cashbox"] as? String ?: "خزنة السودان",
-                                                amount = (payMap["amount"] as? Number)?.toDouble() ?: 0.0,
-                                                note = payMap["note"] as? String ?: "دفعة سحابية",
-                                                status = (payMap["status"] as? String)?.trim()?.takeIf { it.isNotBlank() } ?: "active",
-                                                createdBy = (payMap["createdBy"] as? String) ?: "المدير"
-                                            )
-                                        )
-                                    }
                                 }
-                                if (restoredInvoices.isNotEmpty()) dao.upsertInvoices(restoredInvoices)
-                                if (restoredItems.isNotEmpty()) dao.upsertInvoiceItems(restoredItems)
-                                if (restoredPayments.isNotEmpty()) dao.upsertInvoicePayments(restoredPayments)
+                                val rawPays = doc.get("payments") as? List<Map<String, Any>>
+                                rawPays?.forEachIndexed { idx, payMap ->
+                                    val payId = (payMap["id"] as? Number)?.toLong()?.takeIf { it > 0 } ?: (invId * 100 + idx + 1)
+                                    restoredPayments.add(
+                                        InvoicePaymentEntity(
+                                            id = payId,
+                                            invoiceId = invId,
+                                            payDate = payMap["payDate"] as? String ?: "2026-10-26",
+                                            cashbox = payMap["cashbox"] as? String ?: "خزنة السودان",
+                                            amount = (payMap["amount"] as? Number)?.toDouble() ?: 0.0,
+                                            note = payMap["note"] as? String ?: "دفعة سحابية",
+                                            status = (payMap["status"] as? String)?.trim()?.takeIf { it.isNotBlank() } ?: "active",
+                                            createdBy = (payMap["createdBy"] as? String) ?: "المدير"
+                                        )
+                                    )
+                                }
                             }
-                            trySend(snapshot.size())
-                        } catch (e: Throwable) {
-                            Log.e(TAG, "Error syncing live invoices", e)
+                            if (restoredInvoices.isNotEmpty()) dao.upsertInvoices(restoredInvoices)
+                            if (restoredItems.isNotEmpty()) dao.upsertInvoiceItems(restoredItems)
+                            if (restoredPayments.isNotEmpty()) dao.upsertInvoicePayments(restoredPayments)
                         }
+                        trySend(snapshot.size())
+                    } catch (e: Throwable) {
+                        Log.e(TAG, "Error syncing live invoices", e)
                     }
                 }
             }
 
-        val movListener = cRef.collection("movements")
-            .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
-                if (error != null) {
+            registerBranchAwareCollectionListener(
+                collectionRef = cRef.collection("movements"),
+                memberAccess = memberAccess,
+                activeListeners = activeListeners,
+                onFailure = { error ->
                     updateCollectionSyncMetadata("movements", hasPendingWrites = false, fromCache = true, docCount = 0, errorMsg = error.message)
-                    RoomTransactionLogger.recordSyncBreakage(
-                        operation = "OBSERVE_LIVE_MOVEMENTS",
-                        entityType = "movements",
-                        recordId = "SNAPSHOT",
-                        reason = "انقطاع الاستماع المباشر لحركات الخزينة: ${error.message}",
-                        cause = error
-                    )
-                    return@addSnapshotListener
+                    val stillSignedIn = runCatching { Firebase.auth.currentUser?.takeUnless { it.isAnonymous } != null }.getOrDefault(false)
+                    if (stillSignedIn && activeAccess?.isAuthorized == true) {
+                        RoomTransactionLogger.recordSyncBreakage(
+                            operation = "OBSERVE_LIVE_MOVEMENTS",
+                            entityType = "movements",
+                            recordId = "SNAPSHOT",
+                            reason = "انقطاع الاستماع المباشر لحركات الخزينة: ${error.message}",
+                            cause = error
+                        )
+                    }
                 }
-                if (snapshot != null) {
-                    updateCollectionSyncMetadata(
-                        collectionName = "movements",
-                        hasPendingWrites = snapshot.metadata.hasPendingWrites(),
-                        fromCache = snapshot.metadata.isFromCache(),
-                        docCount = snapshot.size()
-                    )
-                    scope.launch(Dispatchers.IO + syncExceptionHandler) {
-                        try {
-                            val currentLocalBeforeRemoval = dao.getMovementsDirect()
-                            for (dc in snapshot.documentChanges) {
-                                if (dc.type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
-                                    val movId = dc.document.safeLong("id")
-                                    val removedSyncUuid = dc.document.safeString("syncUuid")?.trim().orEmpty()
-                                    dao.deleteMovementByCloudDocId(dc.document.id)
-                                    if (removedSyncUuid.isNotBlank()) dao.deleteMovementBySyncUuid(removedSyncUuid)
-                                    if (movId != null && movId > 0L) {
-                                        val byId = currentLocalBeforeRemoval.firstOrNull { it.id == movId }
-                                        if (byId != null && (byId.cloudDocId.isBlank() || byId.cloudDocId.trim() == dc.document.id)) {
-                                            dao.deleteMovementById(movId)
-                                        }
+            ) { snapshot ->
+                updateCollectionSyncMetadata(
+                    collectionName = "movements",
+                    hasPendingWrites = snapshot.metadata.hasPendingWrites(),
+                    fromCache = snapshot.metadata.isFromCache(),
+                    docCount = snapshot.size()
+                )
+                scope.launch(Dispatchers.IO + syncExceptionHandler) {
+                    try {
+                        val currentLocalBeforeRemoval = dao.getMovementsDirect()
+                        for (dc in snapshot.documentChanges) {
+                            if (dc.type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
+                                val movId = dc.document.safeLong("id")
+                                val removedSyncUuid = dc.document.safeString("syncUuid")?.trim().orEmpty()
+                                dao.deleteMovementByCloudDocId(dc.document.id)
+                                if (removedSyncUuid.isNotBlank()) dao.deleteMovementBySyncUuid(removedSyncUuid)
+                                if (movId != null && movId > 0L) {
+                                    val byId = currentLocalBeforeRemoval.firstOrNull { it.id == movId }
+                                    if (byId != null && (byId.cloudDocId.isBlank() || byId.cloudDocId.trim() == dc.document.id)) {
+                                        dao.deleteMovementById(movId)
                                     }
                                 }
                             }
-                            if (!snapshot.isEmpty) {
-                                val localMovs = dao.getMovementsDirect()
-                                val usedLiveIds = localMovs.map { it.id }.toMutableSet()
-                                val liveDocIds = HashSet<String>(snapshot.documents.size)
-                                val liveRefs = HashSet<String>(snapshot.documents.size)
+                        }
+                        if (!snapshot.isEmpty) {
+                            val localMovs = dao.getMovementsDirect()
+                            val usedLiveIds = localMovs.map { it.id }.toMutableSet()
+                            val liveDocIds = HashSet<String>(snapshot.documents.size)
+                            val liveRefs = HashSet<String>(snapshot.documents.size)
 
-                                val list = snapshot.documents.mapNotNull { doc ->
-                                    val ref = doc.safeString("reference")?.trim().orEmpty().ifBlank { doc.id }
-                                    val syncUuid = doc.safeString("syncUuid")?.trim().orEmpty()
-                                    val rawCashbox = doc.safeString("cashbox")?.trim().orEmpty().ifBlank { "خزنة السودان" }
-                                    val canonicalCur = com.example.util.TreasuryBalanceNormalizer.resolveCanonicalCurrency(
-                                        doc.safeString("currency"),
-                                        rawCashbox
-                                    )
-                                    val canonicalDir = com.example.util.TreasuryBalanceNormalizer.canonicalDirection(
-                                        doc.safeString("direction"),
-                                        doc.safeString("type")
-                                    )
-                                    val amountVal = kotlin.math.abs(doc.safeDouble("amount") ?: 0.0)
-                                    val incomingKey = com.example.util.TreasuryBalanceNormalizer.movementDeduplicationKey(
-                                        syncUuid = syncUuid,
-                                        cloudDocId = doc.id,
-                                        reference = ref,
-                                        cashbox = rawCashbox,
-                                        currency = canonicalCur,
-                                        direction = canonicalDir,
-                                        amount = amountVal,
-                                        id = doc.safeLong("id") ?: 0L
-                                    )
+                            val list = snapshot.documents.mapNotNull { doc ->
+                                val ref = doc.safeString("reference")?.trim().orEmpty().ifBlank { doc.id }
+                                val syncUuid = doc.safeString("syncUuid")?.trim().orEmpty()
+                                val rawCashbox = doc.safeString("cashbox")?.trim().orEmpty().ifBlank { "خزنة السودان" }
+                                val canonicalCur = com.example.util.TreasuryBalanceNormalizer.resolveCanonicalCurrency(
+                                    doc.safeString("currency"),
+                                    rawCashbox
+                                )
+                                val canonicalDir = com.example.util.TreasuryBalanceNormalizer.canonicalDirection(
+                                    doc.safeString("direction"),
+                                    doc.safeString("type")
+                                )
+                                val amountVal = kotlin.math.abs(doc.safeDouble("amount") ?: 0.0)
+                                val incomingKey = com.example.util.TreasuryBalanceNormalizer.movementDeduplicationKey(
+                                    syncUuid = syncUuid,
+                                    cloudDocId = doc.id,
+                                    reference = ref,
+                                    cashbox = rawCashbox,
+                                    currency = canonicalCur,
+                                    direction = canonicalDir,
+                                    amount = amountVal,
+                                    id = doc.safeLong("id") ?: 0L
+                                )
 
-                                    val existing = localMovs.firstOrNull { local ->
-                                        (syncUuid.isNotBlank() && local.syncUuid.trim() == syncUuid) ||
-                                            (local.cloudDocId.isNotBlank() && local.cloudDocId.trim() == doc.id) ||
-                                            com.example.util.TreasuryBalanceNormalizer.movementDeduplicationKey(local) == incomingKey
-                                    }
-                                    val parsedNumericId = doc.safeLong("id") ?: 0L
-                                    val id = existing?.id ?: if (parsedNumericId > 0L && usedLiveIds.add(parsedNumericId)) parsedNumericId else 0L
-                                    val docCreatedAt = doc.safeLong("createdAt")
-                                        ?: doc.getTimestamp("createdAt")?.toDate()?.time
-                                        ?: doc.getTimestamp("serverUpdatedAt")?.toDate()?.time
-                                        ?: System.currentTimeMillis()
-
-                                    val isDel = (id > 0L && (
-                                        DeletedRecordsRegistry.isDeleted("movements", id) ||
-                                            DeletedRecordsRegistry.isDeleted("movements", "MOV-$id")
-                                        )) ||
-                                        DeletedRecordsRegistry.isDeleted("movements", doc.id) ||
-                                        (ref.isNotBlank() && DeletedRecordsRegistry.isDeleted("movements", ref)) ||
-                                        (syncUuid.isNotBlank() && DeletedRecordsRegistry.isDeleted("movements", syncUuid)) ||
-                                        DeletedRecordsRegistry.isPreEpoch(docCreatedAt)
-                                    if (isDel) {
-                                        runCatching { doc.reference.delete() }
-                                        if (id > 0L) dao.deleteMovementById(id)
-                                        dao.deleteMovementByCloudDocId(doc.id)
-                                        if (syncUuid.isNotBlank()) dao.deleteMovementBySyncUuid(syncUuid)
-                                        return@mapNotNull null
-                                    }
-
-                                    liveDocIds.add(doc.id)
-                                    if (ref.isNotBlank()) liveRefs.add(ref.uppercase(Locale.US))
-
-                                    val candidate = MovementEntity(
-                                        id = id,
-                                        txDate = doc.safeString("txDate") ?: SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(docCreatedAt)),
-                                        cashbox = rawCashbox,
-                                        currency = canonicalCur,
-                                        direction = canonicalDir,
-                                        amount = amountVal,
-                                        description = doc.safeString("description") ?: "",
-                                        reference = ref,
-                                        createdBy = doc.safeString("createdBy") ?: "المدير",
-                                        createdAt = docCreatedAt,
-                                        cloudDocId = doc.id,
-                                        syncUuid = syncUuid,
-                                        updatedAt = doc.safeLong("updatedAt") ?: 0L,
-                                        status = doc.safeString("status") ?: "active",
-                                        reversedByRef = doc.safeString("reversedByRef") ?: "",
-                                        reversalReason = doc.safeString("reversalReason") ?: "",
-                                        syncStatus = if (snapshot.metadata.hasPendingWrites()) "PENDING" else "SYNCED"
-                                    )
-                                    if (DeletedRecordsRegistry.isMovementDeleted(candidate)) return@mapNotNull null
-                                    candidate
+                                val existing = localMovs.firstOrNull { local ->
+                                    (syncUuid.isNotBlank() && local.syncUuid.trim() == syncUuid) ||
+                                        (local.cloudDocId.isNotBlank() && local.cloudDocId.trim() == doc.id) ||
+                                        com.example.util.TreasuryBalanceNormalizer.movementDeduplicationKey(local) == incomingKey
                                 }
-                                val dedupedLive = com.example.util.TreasuryBalanceNormalizer.deduplicateMovements(list)
-                                if (dedupedLive.isNotEmpty()) dao.upsertMovements(dedupedLive)
+                                val parsedNumericId = doc.safeLong("id") ?: 0L
+                                val id = existing?.id ?: if (parsedNumericId > 0L && usedLiveIds.add(parsedNumericId)) parsedNumericId else 0L
+                                val docCreatedAt = doc.safeLong("createdAt")
+                                    ?: doc.getTimestamp("createdAt")?.toDate()?.time
+                                    ?: doc.getTimestamp("serverUpdatedAt")?.toDate()?.time
+                                    ?: System.currentTimeMillis()
 
-                                // On authoritative server snapshots, purge local demo seeds and reconcile movements deleted on server/Web
-                                // (NEVER drop local unconfirmed PENDING movements awaiting flush)
-                                if (!snapshot.metadata.isFromCache && !snapshot.metadata.hasPendingWrites()) {
-                                    val liveSyncUuids = dedupedLive.mapNotNull { it.syncUuid.trim().takeIf { u -> u.isNotBlank() } }.toSet()
-                                    val nowMs = System.currentTimeMillis()
-                                    for (localMov in localMovs) {
-                                        if (localMov.syncStatus.equals("PENDING", ignoreCase = true)) continue
-                                        val isDemoSeed = com.example.util.TreasuryBalanceNormalizer.isLocalDemoSeedMovement(localMov)
-                                        val stillOnServer = (localMov.cloudDocId.isNotBlank() && liveDocIds.contains(localMov.cloudDocId.trim())) ||
-                                            (localMov.syncUuid.isNotBlank() && liveSyncUuids.contains(localMov.syncUuid.trim()))
-                                        if (isDemoSeed && !liveRefs.contains(localMov.reference.trim().uppercase(Locale.US)) && !stillOnServer) {
-                                            dao.deleteMovementById(localMov.id)
-                                        } else if (localMov.cloudDocId.isNotBlank() && !stillOnServer && (nowMs - localMov.createdAt > 15_000L)) {
-                                            dao.deleteMovementById(localMov.id)
-                                        }
-                                    }
+                                val isDel = (id > 0L && (
+                                    DeletedRecordsRegistry.isDeleted("movements", id) ||
+                                        DeletedRecordsRegistry.isDeleted("movements", "MOV-$id")
+                                    )) ||
+                                    DeletedRecordsRegistry.isDeleted("movements", doc.id) ||
+                                    (ref.isNotBlank() && DeletedRecordsRegistry.isDeleted("movements", ref)) ||
+                                    (syncUuid.isNotBlank() && DeletedRecordsRegistry.isDeleted("movements", syncUuid)) ||
+                                    DeletedRecordsRegistry.isPreEpoch(docCreatedAt)
+                                if (isDel) {
+                                    runCatching { doc.reference.delete() }
+                                    if (id > 0L) dao.deleteMovementById(id)
+                                    dao.deleteMovementByCloudDocId(doc.id)
+                                    if (syncUuid.isNotBlank()) dao.deleteMovementBySyncUuid(syncUuid)
+                                    return@mapNotNull null
                                 }
-                            } else if (!snapshot.metadata.isFromCache && !snapshot.metadata.hasPendingWrites()) {
-                                // Authoritative empty server snapshot (e.g. cashboxes zeroed on Web): clear local demo seeds & deleted cloud rows
+
+                                liveDocIds.add(doc.id)
+                                if (ref.isNotBlank()) liveRefs.add(ref.uppercase(Locale.US))
+
+                                val candidate = MovementEntity(
+                                    id = id,
+                                    txDate = doc.safeString("txDate") ?: SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(docCreatedAt)),
+                                    cashbox = rawCashbox,
+                                    currency = canonicalCur,
+                                    direction = canonicalDir,
+                                    amount = amountVal,
+                                    description = doc.safeString("description") ?: "",
+                                    reference = ref,
+                                    createdBy = doc.safeString("createdBy") ?: "المدير",
+                                    createdAt = docCreatedAt,
+                                    cloudDocId = doc.id,
+                                    syncUuid = syncUuid,
+                                    updatedAt = doc.safeLong("updatedAt") ?: 0L,
+                                    status = doc.safeString("status") ?: "active",
+                                    reversedByRef = doc.safeString("reversedByRef") ?: "",
+                                    reversalReason = doc.safeString("reversalReason") ?: "",
+                                    syncStatus = if (snapshot.metadata.hasPendingWrites()) "PENDING" else "SYNCED"
+                                )
+                                if (DeletedRecordsRegistry.isMovementDeleted(candidate)) return@mapNotNull null
+                                candidate
+                            }
+                            val dedupedLive = com.example.util.TreasuryBalanceNormalizer.deduplicateMovements(list)
+                            if (dedupedLive.isNotEmpty()) dao.upsertMovements(dedupedLive)
+
+                            if (!snapshot.metadata.isFromCache && !snapshot.metadata.hasPendingWrites()) {
+                                val liveSyncUuids = dedupedLive.mapNotNull { it.syncUuid.trim().takeIf { u -> u.isNotBlank() } }.toSet()
                                 val nowMs = System.currentTimeMillis()
-                                dao.getMovementsDirect().forEach { localMov ->
-                                    if (localMov.syncStatus.equals("PENDING", ignoreCase = true)) return@forEach
-                                    if (com.example.util.TreasuryBalanceNormalizer.isLocalDemoSeedMovement(localMov) ||
-                                        (localMov.cloudDocId.isNotBlank() && (nowMs - localMov.createdAt > 15_000L))
-                                    ) {
+                                for (localMov in localMovs) {
+                                    if (localMov.syncStatus.equals("PENDING", ignoreCase = true)) continue
+                                    val isDemoSeed = com.example.util.TreasuryBalanceNormalizer.isLocalDemoSeedMovement(localMov)
+                                    val stillOnServer = (localMov.cloudDocId.isNotBlank() && liveDocIds.contains(localMov.cloudDocId.trim())) ||
+                                        (localMov.syncUuid.isNotBlank() && liveSyncUuids.contains(localMov.syncUuid.trim()))
+                                    if (isDemoSeed && !liveRefs.contains(localMov.reference.trim().uppercase(Locale.US)) && !stillOnServer) {
+                                        dao.deleteMovementById(localMov.id)
+                                    } else if (localMov.cloudDocId.isNotBlank() && !stillOnServer && (nowMs - localMov.createdAt > 15_000L)) {
                                         dao.deleteMovementById(localMov.id)
                                     }
                                 }
                             }
+                        } else if (!snapshot.metadata.isFromCache && !snapshot.metadata.hasPendingWrites()) {
+                            val nowMs = System.currentTimeMillis()
+                            dao.getMovementsDirect().forEach { localMov ->
+                                if (localMov.syncStatus.equals("PENDING", ignoreCase = true)) return@forEach
+                                if (com.example.util.TreasuryBalanceNormalizer.isLocalDemoSeedMovement(localMov) ||
+                                    (localMov.cloudDocId.isNotBlank() && (nowMs - localMov.createdAt > 15_000L))
+                                ) {
+                                    dao.deleteMovementById(localMov.id)
+                                }
+                            }
+                        }
+                        trySend(snapshot.size())
+                    } catch (e: Throwable) {
+                        Log.e(TAG, "Error syncing live movements", e)
+                        RoomTransactionLogger.recordSyncBreakage(
+                            operation = "APPLY_LIVE_MOVEMENTS_TO_ROOM",
+                            entityType = "movements",
+                            recordId = "UPSERT",
+                            reason = "فشل تطبيق الحركات القادمة من السيرفر على قاعدة Room: ${e.message}",
+                            cause = e
+                        )
+                    }
+                }
+            }
+
+            registerBranchAwareCollectionListener(
+                collectionRef = cRef.collection("customers"),
+                memberAccess = memberAccess,
+                activeListeners = activeListeners
+            ) { snapshot ->
+                updateCollectionSyncMetadata("customers", snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
+                scope.launch(Dispatchers.IO + syncExceptionHandler) {
+                    try {
+                        for (dc in snapshot.documentChanges) {
+                            if (dc.type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
+                                val custId = dc.document.safeLong("id")
+                                if (custId != null) {
+                                    dao.deleteCustomer(custId)
+                                }
+                            }
+                        }
+                        if (!snapshot.isEmpty) {
+                            for (doc in snapshot.documents) {
+                                val custId = doc.safeLong("id") ?: continue
+                                val isDel = DeletedRecordsRegistry.isDeleted("customers", custId) ||
+                                    DeletedRecordsRegistry.isDeleted("customers", "CUST-$custId") ||
+                                    DeletedRecordsRegistry.isDeleted("customers", doc.id)
+                                if (isDel) {
+                                    runCatching { doc.reference.delete() }
+                                    dao.deleteCustomer(custId)
+                                }
+                            }
+                            val list = snapshot.documents.mapNotNull { doc ->
+                                val id = doc.safeLong("id") ?: return@mapNotNull null
+                                if (DeletedRecordsRegistry.isDeleted("customers", id) ||
+                                    DeletedRecordsRegistry.isDeleted("customers", "CUST-$id") ||
+                                    DeletedRecordsRegistry.isDeleted("customers", doc.id)
+                                ) return@mapNotNull null
+                                CustomerEntity(
+                                    id = id,
+                                    name = doc.safeString("name") ?: "عميل",
+                                    phone = doc.safeString("phone") ?: "",
+                                    address = doc.safeString("address") ?: "",
+                                    notes = doc.safeString("notes") ?: "",
+                                    active = doc.safeBoolean("active") ?: true
+                                )
+                            }
+                            if (list.isNotEmpty()) dao.upsertCustomers(list)
+                        }
+                    } catch (e: Throwable) {
+                        Log.e(TAG, "Error syncing live customers", e)
+                    }
+                }
+            }
+
+            registerBranchAwareCollectionListener(
+                collectionRef = cRef.collection("products"),
+                memberAccess = memberAccess,
+                activeListeners = activeListeners
+            ) { snapshot ->
+                scope.launch(Dispatchers.IO + syncExceptionHandler) {
+                    try {
+                        for (dc in snapshot.documentChanges) {
+                            if (dc.type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
+                                val prodId = dc.document.safeLong("id")
+                                if (prodId != null) {
+                                    dao.deleteProduct(prodId)
+                                }
+                            }
+                        }
+                        if (!snapshot.isEmpty) {
+                            val list = snapshot.documents.mapNotNull { doc ->
+                                val id = doc.safeLong("id") ?: return@mapNotNull null
+                                if (DeletedRecordsRegistry.isDeleted("products", id) ||
+                                    DeletedRecordsRegistry.isDeleted("products", "PROD-$id") ||
+                                    DeletedRecordsRegistry.isDeleted("products", doc.id)
+                                ) {
+                                    runCatching { doc.reference.delete() }
+                                    dao.deleteProduct(id)
+                                    return@mapNotNull null
+                                }
+                                ProductEntity(
+                                    id = id,
+                                    sku = doc.safeString("sku") ?: "PMP-$id",
+                                    name = doc.safeString("name") ?: "منتج",
+                                    category = doc.safeString("category") ?: "بوهيات",
+                                    unit = doc.safeString("unit") ?: "كرتونة",
+                                    purchasePrice = doc.safeDouble("purchasePrice") ?: 0.0,
+                                    salePrice = doc.safeDouble("salePrice") ?: 0.0,
+                                    salePriceEgp = doc.safeDouble("salePriceEgp") ?: 0.0,
+                                    minimumStock = doc.safeDouble("minimumStock") ?: 10.0,
+                                    paintColor = doc.safeString("paintColor") ?: "أبيض",
+                                    packageWeight = doc.safeString("packageWeight") ?: "900",
+                                    active = doc.safeBoolean("active") ?: true
+                                )
+                            }
+                            if (list.isNotEmpty()) {
+                                dao.upsertProducts(list)
+                                com.example.util.InventoryWeightManager.getInstance(firestore.app.applicationContext)
+                                    .syncDiscoveredProductWeights(list.map { it.packageWeight })
+                            }
+                        }
+                    } catch (e: Throwable) {
+                        Log.e(TAG, "Error syncing live products", e)
+                    }
+                }
+            }
+
+            val weightsListener = cRef.collection("config").document("inventory_weights")
+                .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
+                    if (error == null && snapshot != null && snapshot.exists()) {
+                        scope.launch(Dispatchers.IO + syncExceptionHandler) {
+                            try {
+                                @Suppress("UNCHECKED_CAST")
+                                val rawWeights = snapshot.get("weights") as? List<Map<String, Any?>>
+                                val weightsJson = snapshot.getString("weightsJson")
+                                val defaultWeight = snapshot.getString("defaultWeight")
+                                com.example.util.InventoryWeightManager.getInstance(firestore.app.applicationContext)
+                                    .mergeCloudWeightsFromFirestoreDoc(weightsJson, rawWeights, defaultWeight)
+                            } catch (e: Throwable) {
+                                Log.e(TAG, "Error syncing live inventory_weights", e)
+                            }
+                        }
+                    }
+                }
+            activeListeners.add(weightsListener)
+
+            registerBranchAwareCollectionListener(
+                collectionRef = cRef.collection("factory_items"),
+                memberAccess = memberAccess,
+                activeListeners = activeListeners
+            ) { snapshot ->
+                updateCollectionSyncMetadata("factory_items", snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
+                scope.launch(Dispatchers.IO + syncExceptionHandler) {
+                    try {
+                        for (dc in snapshot.documentChanges) {
+                            if (dc.type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
+                                val fiId = dc.document.safeLong("id")
+                                if (fiId != null) {
+                                    dao.deleteFactoryItemById(fiId)
+                                }
+                            }
+                        }
+                        if (!snapshot.isEmpty) {
+                            val list = snapshot.documents.mapNotNull { doc ->
+                                val id = doc.safeLong("id") ?: return@mapNotNull null
+                                val name = doc.safeString("name") ?: "خامة"
+                                if (DeletedRecordsRegistry.isDeleted("factory_items", id) ||
+                                    DeletedRecordsRegistry.isDeleted("factory_items", "FI-$id") ||
+                                    DeletedRecordsRegistry.isDeleted("factory_items", doc.id) ||
+                                    DeletedRecordsRegistry.isDeleted("factory_items", name)
+                                ) {
+                                    runCatching { doc.reference.delete() }
+                                    dao.deleteFactoryItemById(id)
+                                    return@mapNotNull null
+                                }
+                                FactoryItemEntity(
+                                    id = id,
+                                    name = name,
+                                    unit = doc.safeString("unit") ?: "كجم",
+                                    category = doc.safeString("category") ?: "خامات إنتاج"
+                                )
+                            }
+                            if (list.isNotEmpty()) dao.upsertFactoryItems(list)
+                        }
+                    } catch (e: Throwable) {
+                        Log.e(TAG, "Error syncing live factory items", e)
+                    }
+                }
+            }
+
+            registerBranchAwareCollectionListener(
+                collectionRef = cRef.collection("cashboxes"),
+                memberAccess = memberAccess,
+                activeListeners = activeListeners
+            ) { snapshot ->
+                updateCollectionSyncMetadata("cashboxes", snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
+                scope.launch(Dispatchers.IO + syncExceptionHandler) {
+                    try {
+                        val localBoxes = dao.getCashboxesDirect()
+                        for (dc in snapshot.documentChanges) {
+                            if (dc.type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
+                                val removedName = dc.document.safeString("name")?.trim().orEmpty()
+                                val removedId = dc.document.safeLong("id")
+                                if (removedId != null && removedId > 0L) {
+                                    dao.deleteCashbox(removedId)
+                                }
+                                if (removedName.isNotBlank()) {
+                                    localBoxes.filter { it.name.trim().equals(removedName, ignoreCase = true) }
+                                        .forEach { dao.deleteCashbox(it.id) }
+                                }
+                            }
+                        }
+                        if (!snapshot.isEmpty) {
+                            val currentLocal = dao.getCashboxesDirect()
+                            val validList = snapshot.documents.mapNotNull { doc ->
+                                val name = doc.safeString("name")?.trim() ?: return@mapNotNull null
+                                if (name.isBlank()) return@mapNotNull null
+                                val remoteId = doc.safeLong("id") ?: 0L
+                                val cbDocId = DeletedRecordsRegistry.cashboxDocId(name, remoteId)
+                                if (DeletedRecordsRegistry.isDeleted("cashboxes", name) ||
+                                    DeletedRecordsRegistry.isDeleted("cashboxes", cbDocId) ||
+                                    DeletedRecordsRegistry.isDeleted("cashboxes", doc.id) ||
+                                    (remoteId > 0L && DeletedRecordsRegistry.isDeleted("cashboxes", remoteId))
+                                ) {
+                                    runCatching { doc.reference.delete() }
+                                    currentLocal.filter { it.name.trim().equals(name, ignoreCase = true) || (remoteId > 0L && it.id == remoteId) }
+                                        .forEach { dao.deleteCashbox(it.id) }
+                                    return@mapNotNull null
+                                }
+                                val existing = currentLocal.firstOrNull { it.name.trim().equals(name, ignoreCase = true) }
+                                CashboxEntity(
+                                    id = existing?.id ?: remoteId,
+                                    name = name
+                                )
+                            }.distinctBy { it.name.trim().lowercase() }
+                            if (validList.isNotEmpty()) {
+                                dao.upsertCashboxes(validList)
+                            }
+                        }
+                    } catch (e: Throwable) {
+                        Log.e(TAG, "Error syncing live cashboxes", e)
+                    }
+                }
+            }
+
+            registerBranchAwareCollectionListener(
+                collectionRef = cRef.collection("warehouses"),
+                memberAccess = memberAccess,
+                activeListeners = activeListeners
+            ) { snapshot ->
+                updateCollectionSyncMetadata("warehouses", snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
+                scope.launch(Dispatchers.IO + syncExceptionHandler) {
+                    try {
+                        val localWh = dao.getWarehousesDirect()
+                        for (dc in snapshot.documentChanges) {
+                            if (dc.type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
+                                val removedName = dc.document.safeString("name")?.trim().orEmpty()
+                                val removedId = dc.document.safeLong("id")
+                                if (removedId != null && removedId > 0L) {
+                                    dao.clearStockMovesByWarehouse(removedId)
+                                    dao.deleteWarehouse(removedId)
+                                }
+                                if (removedName.isNotBlank()) {
+                                    localWh.filter { it.name.trim().equals(removedName, ignoreCase = true) }
+                                        .forEach {
+                                            dao.clearStockMovesByWarehouse(it.id)
+                                            dao.deleteWarehouse(it.id)
+                                        }
+                                }
+                            }
+                        }
+                        if (!snapshot.isEmpty) {
+                            val currentLocal = dao.getWarehousesDirect()
+                            val validList = snapshot.documents.mapNotNull { doc ->
+                                val name = doc.safeString("name")?.trim() ?: return@mapNotNull null
+                                if (name.isBlank()) return@mapNotNull null
+                                val remoteId = doc.safeLong("id") ?: 0L
+                                if (DeletedRecordsRegistry.isDeleted("warehouses", name) ||
+                                    DeletedRecordsRegistry.isDeleted("warehouses", doc.id) ||
+                                    (remoteId > 0L && (
+                                        DeletedRecordsRegistry.isDeleted("warehouses", remoteId) ||
+                                            DeletedRecordsRegistry.isDeleted("warehouses", "WH-$remoteId")
+                                        ))
+                                ) {
+                                    runCatching { doc.reference.delete() }
+                                    currentLocal.filter { it.name.trim().equals(name, ignoreCase = true) || (remoteId > 0L && it.id == remoteId) }
+                                        .forEach {
+                                            dao.clearStockMovesByWarehouse(it.id)
+                                            dao.deleteWarehouse(it.id)
+                                        }
+                                    return@mapNotNull null
+                                }
+                                val existing = currentLocal.firstOrNull { it.name.trim().equals(name, ignoreCase = true) }
+                                WarehouseEntity(
+                                    id = existing?.id ?: remoteId,
+                                    name = name,
+                                    active = doc.safeBoolean("active") ?: existing?.active ?: true,
+                                    currency = doc.safeString("currency") ?: existing?.currency ?: "SDG",
+                                    linkedCashbox = doc.safeString("linkedCashbox") ?: existing?.linkedCashbox ?: "خزنة السودان",
+                                    warehouseType = doc.safeString("warehouseType") ?: existing?.warehouseType ?: "مبيعات"
+                                )
+                            }.distinctBy { it.name.trim().lowercase() }
+                            if (validList.isNotEmpty()) {
+                                dao.upsertWarehouses(validList)
+                                dao.removeDuplicateWarehouses()
+                            }
+                        }
+                    } catch (e: Throwable) {
+                        Log.e(TAG, "Error syncing live warehouses", e)
+                    }
+                }
+            }
+
+            registerBranchAwareCollectionListener(
+                collectionRef = cRef.collection("invoice_payments"),
+                memberAccess = memberAccess,
+                activeListeners = activeListeners
+            ) { snapshot ->
+                updateCollectionSyncMetadata("invoice_payments", snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
+                scope.launch(Dispatchers.IO + syncExceptionHandler) {
+                    runCatching {
+                        if (!snapshot.isEmpty) {
+                            val pays = snapshot.documents.mapNotNull { doc ->
+                                val pid = doc.safeLong("id") ?: return@mapNotNull null
+                                val invId = doc.safeLong("invoiceId") ?: return@mapNotNull null
+                                InvoicePaymentEntity(
+                                    id = pid,
+                                    invoiceId = invId,
+                                    payDate = doc.safeString("payDate") ?: "2026-10-26",
+                                    cashbox = doc.safeString("cashbox") ?: "خزنة السودان",
+                                    amount = doc.safeDouble("amount") ?: 0.0,
+                                    note = doc.safeString("note") ?: "دفعة سحابية",
+                                    status = doc.safeString("status") ?: "active",
+                                    reversalReason = doc.safeString("reversalReason"),
+                                    createdBy = doc.safeString("createdBy") ?: "المدير",
+                                    createdAt = doc.safeLong("createdAt") ?: System.currentTimeMillis()
+                                )
+                            }
+                            if (pays.isNotEmpty()) dao.upsertInvoicePayments(pays)
                             trySend(snapshot.size())
-                        } catch (e: Throwable) {
-                            Log.e(TAG, "Error syncing live movements", e)
-                            RoomTransactionLogger.recordSyncBreakage(
-                                operation = "APPLY_LIVE_MOVEMENTS_TO_ROOM",
-                                entityType = "movements",
-                                recordId = "UPSERT",
-                                reason = "فشل تطبيق الحركات القادمة من السيرفر على قاعدة Room: ${e.message}",
-                                cause = e
-                            )
                         }
                     }
                 }
             }
 
-        val custListener = cRef.collection("customers")
-            .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
-                if (error != null) {
-                    updateCollectionSyncMetadata("customers", hasPendingWrites = false, fromCache = true, docCount = 0, errorMsg = error.message)
-                    return@addSnapshotListener
-                }
-                if (snapshot != null) {
-                    updateCollectionSyncMetadata("customers", snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
-                    scope.launch(Dispatchers.IO + syncExceptionHandler) {
-                        try {
-                            for (dc in snapshot.documentChanges) {
-                                if (dc.type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
-                                    val custId = dc.document.safeLong("id")
-                                    if (custId != null) {
-                                        dao.deleteCustomer(custId)
-                                    }
-                                }
+            registerBranchAwareCollectionListener(
+                collectionRef = cRef.collection("transfers"),
+                memberAccess = memberAccess,
+                activeListeners = activeListeners
+            ) { snapshot ->
+                updateCollectionSyncMetadata("transfers", snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
+                scope.launch(Dispatchers.IO + syncExceptionHandler) {
+                    runCatching {
+                        if (!snapshot.isEmpty) {
+                            val list = snapshot.documents.mapNotNull { doc ->
+                                val tid = doc.safeLong("id") ?: 0L
+                                val ref = doc.safeString("reference") ?: doc.id
+                                val created = doc.safeLong("createdAt") ?: System.currentTimeMillis()
+                                if (DeletedRecordsRegistry.isPreEpoch(created) ||
+                                    (tid > 0L && DeletedRecordsRegistry.isDeleted("transfers", tid)) ||
+                                    DeletedRecordsRegistry.isDeleted("transfers", doc.id)
+                                ) return@mapNotNull null
+                                TransferEntity(
+                                    id = tid,
+                                    reference = ref,
+                                    txDate = doc.safeString("txDate") ?: "2026-10-26",
+                                    sourceCashbox = doc.safeString("sourceCashbox") ?: "خزنة السودان",
+                                    destinationCashbox = doc.safeString("destinationCashbox") ?: "خزنة مصر",
+                                    sourceCurrency = doc.safeString("sourceCurrency") ?: "SDG",
+                                    destinationCurrency = doc.safeString("destinationCurrency") ?: "EGP",
+                                    sourceAmount = doc.safeDouble("sourceAmount") ?: 0.0,
+                                    rate = doc.safeDouble("rate") ?: 1.0,
+                                    destinationAmount = doc.safeDouble("destinationAmount") ?: 0.0,
+                                    description = doc.safeString("description") ?: "",
+                                    createdBy = doc.safeString("createdBy") ?: "المدير",
+                                    createdAt = created,
+                                    status = doc.safeString("status") ?: "active",
+                                    reversedByRef = doc.safeString("reversedByRef") ?: "",
+                                    reversalReason = doc.safeString("reversalReason") ?: "",
+                                    syncStatus = if (snapshot.metadata.hasPendingWrites()) "PENDING" else "SYNCED"
+                                )
                             }
-                            if (!snapshot.isEmpty) {
-                                for (doc in snapshot.documents) {
-                                    val custId = doc.safeLong("id") ?: continue
-                                    val isDel = DeletedRecordsRegistry.isDeleted("customers", custId) ||
-                                        DeletedRecordsRegistry.isDeleted("customers", "CUST-$custId") ||
-                                        DeletedRecordsRegistry.isDeleted("customers", doc.id)
-                                    if (isDel) {
-                                        runCatching { doc.reference.delete() }
-                                        dao.deleteCustomer(custId)
-                                    }
-                                }
-                                val list = snapshot.documents.mapNotNull { doc ->
-                                    val id = doc.safeLong("id") ?: return@mapNotNull null
-                                    if (DeletedRecordsRegistry.isDeleted("customers", id) ||
-                                        DeletedRecordsRegistry.isDeleted("customers", "CUST-$id") ||
-                                        DeletedRecordsRegistry.isDeleted("customers", doc.id)
-                                    ) return@mapNotNull null
-                                    CustomerEntity(
-                                        id = id,
-                                        name = doc.safeString("name") ?: "عميل",
-                                        phone = doc.safeString("phone") ?: "",
-                                        address = doc.safeString("address") ?: "",
-                                        notes = doc.safeString("notes") ?: "",
-                                        active = doc.safeBoolean("active") ?: true
-                                    )
-                                }
-                                if (list.isNotEmpty()) dao.upsertCustomers(list)
-                            }
-                        } catch (e: Throwable) {
-                            Log.e(TAG, "Error syncing live customers", e)
+                            if (list.isNotEmpty()) dao.upsertTransfers(list)
+                            trySend(snapshot.size())
                         }
                     }
                 }
             }
 
-        val prodListener = cRef.collection("products")
-            .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
-                if (error == null && snapshot != null) {
-                    scope.launch(Dispatchers.IO + syncExceptionHandler) {
-                        try {
-                            for (dc in snapshot.documentChanges) {
-                                if (dc.type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
-                                    val prodId = dc.document.safeLong("id")
-                                    if (prodId != null) {
-                                        dao.deleteProduct(prodId)
-                                    }
-                                }
+            registerBranchAwareCollectionListener(
+                collectionRef = cRef.collection("stock_moves"),
+                memberAccess = memberAccess,
+                activeListeners = activeListeners
+            ) { snapshot ->
+                updateCollectionSyncMetadata("stock_moves", snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
+                scope.launch(Dispatchers.IO + syncExceptionHandler) {
+                    runCatching {
+                        if (!snapshot.isEmpty) {
+                            val list = snapshot.documents.mapNotNull { doc ->
+                                val sid = doc.safeLong("id") ?: return@mapNotNull null
+                                val whId = doc.safeLong("warehouseId") ?: 1L
+                                val pId = doc.safeLong("productId") ?: 1L
+                                val created = doc.safeLong("createdAt") ?: System.currentTimeMillis()
+                                if (DeletedRecordsRegistry.isPreEpoch(created) ||
+                                    DeletedRecordsRegistry.isDeleted("stock_moves", sid) ||
+                                    DeletedRecordsRegistry.isDeleted("stock_moves", doc.id)
+                                ) return@mapNotNull null
+                                StockMoveEntity(
+                                    id = sid,
+                                    warehouseId = whId,
+                                    productId = pId,
+                                    quantity = doc.safeDouble("quantity") ?: 0.0,
+                                    kind = doc.safeString("kind") ?: "IN",
+                                    invoiceId = doc.safeLong("invoiceId")?.takeIf { it > 0L },
+                                    note = doc.safeString("note") ?: "",
+                                    createdBy = doc.safeString("createdBy") ?: "المدير",
+                                    createdAt = created,
+                                    syncUuid = doc.safeString("syncUuid") ?: doc.id,
+                                    status = doc.safeString("status") ?: "active",
+                                    reversalReason = doc.safeString("reversalReason") ?: "",
+                                    syncStatus = if (snapshot.metadata.hasPendingWrites()) "PENDING" else "SYNCED"
+                                )
                             }
-                            if (!snapshot.isEmpty) {
-                                val list = snapshot.documents.mapNotNull { doc ->
-                                    val id = doc.safeLong("id") ?: return@mapNotNull null
-                                    if (DeletedRecordsRegistry.isDeleted("products", id) ||
-                                        DeletedRecordsRegistry.isDeleted("products", "PROD-$id") ||
-                                        DeletedRecordsRegistry.isDeleted("products", doc.id)
-                                    ) {
-                                        runCatching { doc.reference.delete() }
-                                        dao.deleteProduct(id)
-                                        return@mapNotNull null
-                                    }
-                                    ProductEntity(
-                                        id = id,
-                                        sku = doc.safeString("sku") ?: "PMP-$id",
-                                        name = doc.safeString("name") ?: "منتج",
-                                        category = doc.safeString("category") ?: "بوهيات",
-                                        unit = doc.safeString("unit") ?: "كرتونة",
-                                        purchasePrice = doc.safeDouble("purchasePrice") ?: 0.0,
-                                        salePrice = doc.safeDouble("salePrice") ?: 0.0,
-                                        salePriceEgp = doc.safeDouble("salePriceEgp") ?: 0.0,
-                                        minimumStock = doc.safeDouble("minimumStock") ?: 10.0,
-                                        paintColor = doc.safeString("paintColor") ?: "أبيض",
-                                        packageWeight = doc.safeString("packageWeight") ?: "900",
-                                        active = doc.safeBoolean("active") ?: true
-                                    )
-                                }
-                                if (list.isNotEmpty()) {
-                                    dao.upsertProducts(list)
-                                    com.example.util.InventoryWeightManager.getInstance(firestore.app.applicationContext)
-                                        .syncDiscoveredProductWeights(list.map { it.packageWeight })
-                                }
-                            }
-                        } catch (e: Throwable) {
-                            Log.e(TAG, "Error syncing live products", e)
+                            if (list.isNotEmpty()) dao.upsertStockMoves(list)
+                            trySend(snapshot.size())
                         }
                     }
                 }
             }
 
-        val weightsListener = cRef.collection("config").document("inventory_weights")
-            .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
-                if (error == null && snapshot != null && snapshot.exists()) {
-                    scope.launch(Dispatchers.IO + syncExceptionHandler) {
-                        try {
-                            @Suppress("UNCHECKED_CAST")
-                            val rawWeights = snapshot.get("weights") as? List<Map<String, Any?>>
-                            val weightsJson = snapshot.getString("weightsJson")
-                            val defaultWeight = snapshot.getString("defaultWeight")
-                            com.example.util.InventoryWeightManager.getInstance(firestore.app.applicationContext)
-                                .mergeCloudWeightsFromFirestoreDoc(weightsJson, rawWeights, defaultWeight)
-                        } catch (e: Throwable) {
-                            Log.e(TAG, "Error syncing live inventory_weights", e)
-                        }
-                    }
-                }
-            }
-
-        val fiListener = cRef.collection("factory_items")
-            .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
-                if (error != null) {
-                    updateCollectionSyncMetadata("factory_items", hasPendingWrites = false, fromCache = true, docCount = 0, errorMsg = error.message)
-                    return@addSnapshotListener
-                }
-                if (snapshot != null) {
-                    updateCollectionSyncMetadata("factory_items", snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
-                    scope.launch(Dispatchers.IO + syncExceptionHandler) {
-                        try {
-                            for (dc in snapshot.documentChanges) {
-                                if (dc.type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
-                                    val fiId = dc.document.safeLong("id")
-                                    if (fiId != null) {
-                                        dao.deleteFactoryItemById(fiId)
-                                    }
-                                }
-                            }
-                            if (!snapshot.isEmpty) {
-                                val list = snapshot.documents.mapNotNull { doc ->
-                                    val id = doc.safeLong("id") ?: return@mapNotNull null
-                                    val name = doc.safeString("name") ?: "خامة"
-                                    if (DeletedRecordsRegistry.isDeleted("factory_items", id) ||
-                                        DeletedRecordsRegistry.isDeleted("factory_items", "FI-$id") ||
-                                        DeletedRecordsRegistry.isDeleted("factory_items", doc.id) ||
-                                        DeletedRecordsRegistry.isDeleted("factory_items", name)
-                                    ) {
-                                        runCatching { doc.reference.delete() }
-                                        dao.deleteFactoryItemById(id)
-                                        return@mapNotNull null
-                                    }
-                                    FactoryItemEntity(
-                                        id = id,
-                                        name = name,
-                                        unit = doc.safeString("unit") ?: "كجم",
-                                        category = doc.safeString("category") ?: "خامات إنتاج"
-                                    )
-                                }
-                                if (list.isNotEmpty()) dao.upsertFactoryItems(list)
-                            }
-                        } catch (e: Throwable) {
-                            Log.e(TAG, "Error syncing live factory items", e)
-                        }
-                    }
-                }
-            }
-
-        val cbListener = cRef.collection("cashboxes")
-            .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
-                if (error != null) {
-                    updateCollectionSyncMetadata("cashboxes", hasPendingWrites = false, fromCache = true, docCount = 0, errorMsg = error.message)
-                    return@addSnapshotListener
-                }
-                if (snapshot != null) {
-                    updateCollectionSyncMetadata("cashboxes", snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
-                    scope.launch(Dispatchers.IO + syncExceptionHandler) {
-                        try {
-                            val localBoxes = dao.getCashboxesDirect()
-                            for (dc in snapshot.documentChanges) {
-                                if (dc.type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
-                                    val removedName = dc.document.safeString("name")?.trim().orEmpty()
-                                    val removedId = dc.document.safeLong("id")
-                                    if (removedId != null && removedId > 0L) {
-                                        dao.deleteCashbox(removedId)
-                                    }
-                                    if (removedName.isNotBlank()) {
-                                        localBoxes.filter { it.name.trim().equals(removedName, ignoreCase = true) }
-                                            .forEach { dao.deleteCashbox(it.id) }
-                                    }
-                                }
-                            }
-                            if (!snapshot.isEmpty) {
-                                val currentLocal = dao.getCashboxesDirect()
-                                val validList = snapshot.documents.mapNotNull { doc ->
-                                    val name = doc.safeString("name")?.trim() ?: return@mapNotNull null
-                                    if (name.isBlank()) return@mapNotNull null
-                                    val remoteId = doc.safeLong("id") ?: 0L
-                                    val cbDocId = DeletedRecordsRegistry.cashboxDocId(name, remoteId)
-                                    if (DeletedRecordsRegistry.isDeleted("cashboxes", name) ||
-                                        DeletedRecordsRegistry.isDeleted("cashboxes", cbDocId) ||
-                                        DeletedRecordsRegistry.isDeleted("cashboxes", doc.id) ||
-                                        (remoteId > 0L && DeletedRecordsRegistry.isDeleted("cashboxes", remoteId))
-                                    ) {
-                                        runCatching { doc.reference.delete() }
-                                        currentLocal.filter { it.name.trim().equals(name, ignoreCase = true) || (remoteId > 0L && it.id == remoteId) }
-                                            .forEach { dao.deleteCashbox(it.id) }
-                                        return@mapNotNull null
-                                    }
-                                    val existing = currentLocal.firstOrNull { it.name.trim().equals(name, ignoreCase = true) }
-                                    CashboxEntity(
-                                        id = existing?.id ?: remoteId,
-                                        name = name
-                                    )
-                                }.distinctBy { it.name.trim().lowercase() }
-                                if (validList.isNotEmpty()) {
-                                    dao.upsertCashboxes(validList)
-                                }
-                            }
-                        } catch (e: Throwable) {
-                            Log.e(TAG, "Error syncing live cashboxes", e)
-                        }
-                    }
-                }
-            }
-
-        val whListener = cRef.collection("warehouses")
-            .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
-                if (error != null) {
-                    updateCollectionSyncMetadata("warehouses", hasPendingWrites = false, fromCache = true, docCount = 0, errorMsg = error.message)
-                    return@addSnapshotListener
-                }
-                if (snapshot != null) {
-                    updateCollectionSyncMetadata("warehouses", snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
-                    scope.launch(Dispatchers.IO + syncExceptionHandler) {
-                        try {
-                            val localWh = dao.getWarehousesDirect()
-                            for (dc in snapshot.documentChanges) {
-                                if (dc.type == com.google.firebase.firestore.DocumentChange.Type.REMOVED) {
-                                    val removedName = dc.document.safeString("name")?.trim().orEmpty()
-                                    val removedId = dc.document.safeLong("id")
-                                    if (removedId != null && removedId > 0L) {
-                                        dao.clearStockMovesByWarehouse(removedId)
-                                        dao.deleteWarehouse(removedId)
-                                    }
-                                    if (removedName.isNotBlank()) {
-                                        localWh.filter { it.name.trim().equals(removedName, ignoreCase = true) }
-                                            .forEach {
-                                                dao.clearStockMovesByWarehouse(it.id)
-                                                dao.deleteWarehouse(it.id)
-                                            }
-                                    }
-                                }
-                            }
-                            if (!snapshot.isEmpty) {
-                                val currentLocal = dao.getWarehousesDirect()
-                                val validList = snapshot.documents.mapNotNull { doc ->
-                                    val name = doc.safeString("name")?.trim() ?: return@mapNotNull null
-                                    if (name.isBlank()) return@mapNotNull null
-                                    val remoteId = doc.safeLong("id") ?: 0L
-                                    if (DeletedRecordsRegistry.isDeleted("warehouses", name) ||
-                                        DeletedRecordsRegistry.isDeleted("warehouses", doc.id) ||
-                                        (remoteId > 0L && (
-                                            DeletedRecordsRegistry.isDeleted("warehouses", remoteId) ||
-                                                DeletedRecordsRegistry.isDeleted("warehouses", "WH-$remoteId")
-                                            ))
-                                    ) {
-                                        runCatching { doc.reference.delete() }
-                                        currentLocal.filter { it.name.trim().equals(name, ignoreCase = true) || (remoteId > 0L && it.id == remoteId) }
-                                            .forEach {
-                                                dao.clearStockMovesByWarehouse(it.id)
-                                                dao.deleteWarehouse(it.id)
-                                            }
-                                        return@mapNotNull null
-                                    }
-                                    val existing = currentLocal.firstOrNull { it.name.trim().equals(name, ignoreCase = true) }
-                                    WarehouseEntity(
-                                        id = existing?.id ?: remoteId,
-                                        name = name,
-                                        active = doc.safeBoolean("active") ?: existing?.active ?: true,
-                                        currency = doc.safeString("currency") ?: existing?.currency ?: "SDG",
-                                        linkedCashbox = doc.safeString("linkedCashbox") ?: existing?.linkedCashbox ?: "خزنة السودان",
-                                        warehouseType = doc.safeString("warehouseType") ?: existing?.warehouseType ?: "مبيعات"
-                                    )
-                                }.distinctBy { it.name.trim().lowercase() }
-                                if (validList.isNotEmpty()) {
-                                    dao.upsertWarehouses(validList)
-                                    dao.removeDuplicateWarehouses()
-                                }
-                            }
-                        } catch (e: Throwable) {
-                            Log.e(TAG, "Error syncing live warehouses", e)
-                        }
-                    }
-                }
-            }
-
-        val payListener = cRef.collection("invoice_payments")
-            .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
-                if (error != null) {
-                    updateCollectionSyncMetadata("invoice_payments", false, true, 0, error.message)
-                    return@addSnapshotListener
-                }
-                if (snapshot != null) {
-                    updateCollectionSyncMetadata("invoice_payments", snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
-                    scope.launch(Dispatchers.IO + syncExceptionHandler) {
-                        runCatching {
-                            if (!snapshot.isEmpty) {
-                                val pays = snapshot.documents.mapNotNull { doc ->
-                                    val pid = doc.safeLong("id") ?: return@mapNotNull null
-                                    val invId = doc.safeLong("invoiceId") ?: return@mapNotNull null
-                                    InvoicePaymentEntity(
-                                        id = pid,
-                                        invoiceId = invId,
-                                        payDate = doc.safeString("payDate") ?: "2026-10-26",
-                                        cashbox = doc.safeString("cashbox") ?: "خزنة السودان",
-                                        amount = doc.safeDouble("amount") ?: 0.0,
-                                        note = doc.safeString("note") ?: "دفعة سحابية",
-                                        status = doc.safeString("status") ?: "active",
-                                        reversalReason = doc.safeString("reversalReason"),
-                                        createdBy = doc.safeString("createdBy") ?: "المدير",
-                                        createdAt = doc.safeLong("createdAt") ?: System.currentTimeMillis()
-                                    )
-                                }
-                                if (pays.isNotEmpty()) dao.upsertInvoicePayments(pays)
-                                trySend(snapshot.size())
-                            }
-                        }
-                    }
-                }
-            }
-
-        val trfListener = cRef.collection("transfers")
-            .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
-                if (error != null) {
-                    updateCollectionSyncMetadata("transfers", false, true, 0, error.message)
-                    return@addSnapshotListener
-                }
-                if (snapshot != null) {
-                    updateCollectionSyncMetadata("transfers", snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
-                    scope.launch(Dispatchers.IO + syncExceptionHandler) {
-                        runCatching {
-                            if (!snapshot.isEmpty) {
-                                val list = snapshot.documents.mapNotNull { doc ->
-                                    val tid = doc.safeLong("id") ?: 0L
-                                    val ref = doc.safeString("reference") ?: doc.id
-                                    val created = doc.safeLong("createdAt") ?: System.currentTimeMillis()
-                                    if (DeletedRecordsRegistry.isPreEpoch(created) ||
-                                        (tid > 0L && DeletedRecordsRegistry.isDeleted("transfers", tid)) ||
-                                        DeletedRecordsRegistry.isDeleted("transfers", doc.id)
-                                    ) return@mapNotNull null
-                                    TransferEntity(
-                                        id = tid,
-                                        reference = ref,
-                                        txDate = doc.safeString("txDate") ?: "2026-10-26",
-                                        sourceCashbox = doc.safeString("sourceCashbox") ?: "خزنة السودان",
-                                        destinationCashbox = doc.safeString("destinationCashbox") ?: "خزنة مصر",
-                                        sourceCurrency = doc.safeString("sourceCurrency") ?: "SDG",
-                                        destinationCurrency = doc.safeString("destinationCurrency") ?: "EGP",
-                                        sourceAmount = doc.safeDouble("sourceAmount") ?: 0.0,
-                                        rate = doc.safeDouble("rate") ?: 1.0,
-                                        destinationAmount = doc.safeDouble("destinationAmount") ?: 0.0,
-                                        description = doc.safeString("description") ?: "",
-                                        createdBy = doc.safeString("createdBy") ?: "المدير",
-                                        createdAt = created,
-                                        status = doc.safeString("status") ?: "active",
-                                        reversedByRef = doc.safeString("reversedByRef") ?: "",
-                                        reversalReason = doc.safeString("reversalReason") ?: "",
-                                        syncStatus = if (snapshot.metadata.hasPendingWrites()) "PENDING" else "SYNCED"
-                                    )
-                                }
-                                if (list.isNotEmpty()) dao.upsertTransfers(list)
-                                trySend(snapshot.size())
-                            }
-                        }
-                    }
-                }
-            }
-
-        val smListener = cRef.collection("stock_moves")
-            .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
-                if (error != null) {
-                    updateCollectionSyncMetadata("stock_moves", false, true, 0, error.message)
-                    return@addSnapshotListener
-                }
-                if (snapshot != null) {
-                    updateCollectionSyncMetadata("stock_moves", snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
-                    scope.launch(Dispatchers.IO + syncExceptionHandler) {
-                        runCatching {
-                            if (!snapshot.isEmpty) {
-                                val list = snapshot.documents.mapNotNull { doc ->
-                                    val sid = doc.safeLong("id") ?: return@mapNotNull null
-                                    val whId = doc.safeLong("warehouseId") ?: 1L
-                                    val pId = doc.safeLong("productId") ?: 1L
-                                    val created = doc.safeLong("createdAt") ?: System.currentTimeMillis()
-                                    if (DeletedRecordsRegistry.isPreEpoch(created) ||
-                                        DeletedRecordsRegistry.isDeleted("stock_moves", sid) ||
-                                        DeletedRecordsRegistry.isDeleted("stock_moves", doc.id)
-                                    ) return@mapNotNull null
-                                    StockMoveEntity(
-                                        id = sid,
-                                        warehouseId = whId,
-                                        productId = pId,
-                                        quantity = doc.safeDouble("quantity") ?: 0.0,
-                                        kind = doc.safeString("kind") ?: "IN",
-                                        invoiceId = doc.safeLong("invoiceId")?.takeIf { it > 0L },
-                                        note = doc.safeString("note") ?: "",
-                                        createdBy = doc.safeString("createdBy") ?: "المدير",
-                                        createdAt = created,
-                                        syncUuid = doc.safeString("syncUuid") ?: doc.id,
-                                        status = doc.safeString("status") ?: "active",
-                                        reversalReason = doc.safeString("reversalReason") ?: "",
-                                        syncStatus = if (snapshot.metadata.hasPendingWrites()) "PENDING" else "SYNCED"
-                                    )
-                                }
-                                if (list.isNotEmpty()) dao.upsertStockMoves(list)
-                                trySend(snapshot.size())
-                            }
-                        }
-                    }
-                }
-            }
-
-        val halfaListener = cRef.collection("halfa_invoices")
-            .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
-                if (error == null && snapshot != null && !snapshot.isEmpty) {
+            registerBranchAwareCollectionListener(
+                collectionRef = cRef.collection("halfa_invoices"),
+                memberAccess = memberAccess,
+                activeListeners = activeListeners
+            ) { snapshot ->
+                if (!snapshot.isEmpty) {
                     updateCollectionSyncMetadata("halfa_invoices", snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
                     scope.launch(Dispatchers.IO + syncExceptionHandler) {
                         runCatching {
@@ -6732,9 +6892,12 @@ class CloudErpSyncRepository(
                 }
             }
 
-        val closingListener = cRef.collection("daily_closings")
-            .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
-                if (error == null && snapshot != null && !snapshot.isEmpty) {
+            registerBranchAwareCollectionListener(
+                collectionRef = cRef.collection("daily_closings"),
+                memberAccess = memberAccess,
+                activeListeners = activeListeners
+            ) { snapshot ->
+                if (!snapshot.isEmpty) {
                     updateCollectionSyncMetadata("daily_closings", snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
                     scope.launch(Dispatchers.IO + syncExceptionHandler) {
                         runCatching {
@@ -6761,41 +6924,28 @@ class CloudErpSyncRepository(
                 }
             }
 
-        val invMovListener = inventoryDao?.let { iDao ->
-            cRef.collection("inventory_movements")
-                .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
-                    if (error == null && snapshot != null) {
-                        updateCollectionSyncMetadata("inventory_movements", snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
-                        scope.launch(Dispatchers.IO + syncExceptionHandler) {
-                            runCatching {
-                                restorePhase2InventoryFromCloud(cRef, iDao)
-                                trySend(snapshot.size())
-                            }
+            inventoryDao?.let { iDao ->
+                registerBranchAwareCollectionListener(
+                    collectionRef = cRef.collection("inventory_movements"),
+                    memberAccess = memberAccess,
+                    activeListeners = activeListeners
+                ) { snapshot ->
+                    updateCollectionSyncMetadata("inventory_movements", snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
+                    scope.launch(Dispatchers.IO + syncExceptionHandler) {
+                        runCatching {
+                            restorePhase2InventoryFromCloud(cRef, iDao)
+                            trySend(snapshot.size())
                         }
                     }
                 }
-        }
 
-        val prListener = inventoryDao?.let { iDao ->
-            cRef.collection("purchase_receipts")
-                .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
-                    if (error == null && snapshot != null) {
-                        updateCollectionSyncMetadata("purchase_receipts", snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
-                        scope.launch(Dispatchers.IO + syncExceptionHandler) {
-                            runCatching {
-                                restorePhase3ManufacturingFromCloud(cRef, iDao)
-                                trySend(snapshot.size())
-                            }
-                        }
-                    }
-                }
-        }
-
-        val poListener = inventoryDao?.let { iDao ->
-            cRef.collection("production_orders")
-                .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
-                    if (error == null && snapshot != null) {
-                        updateCollectionSyncMetadata("production_orders", snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
+                listOf("purchase_receipts", "production_orders", "qc_inspections").forEach { mfgCol ->
+                    registerBranchAwareCollectionListener(
+                        collectionRef = cRef.collection(mfgCol),
+                        memberAccess = memberAccess,
+                        activeListeners = activeListeners
+                    ) { snapshot ->
+                        updateCollectionSyncMetadata(mfgCol, snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
                         scope.launch(Dispatchers.IO + syncExceptionHandler) {
                             runCatching {
                                 restorePhase3ManufacturingFromCloud(cRef, iDao)
@@ -6804,104 +6954,102 @@ class CloudErpSyncRepository(
                         }
                     }
                 }
-        }
-
-        val qcListener = inventoryDao?.let { iDao ->
-            cRef.collection("qc_inspections")
-                .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
-                    if (error == null && snapshot != null) {
-                        updateCollectionSyncMetadata("qc_inspections", snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
-                        scope.launch(Dispatchers.IO + syncExceptionHandler) {
-                            runCatching {
-                                restorePhase3ManufacturingFromCloud(cRef, iDao)
-                                trySend(snapshot.size())
-                            }
-                        }
-                    }
-                }
-        }
-
-        val jrnListener = accountingDao?.let { aDao ->
-            cRef.collection("journal_entries")
-                .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
-                    if (error == null && snapshot != null) {
-                        updateCollectionSyncMetadata("journal_entries", snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
-                        scope.launch(Dispatchers.IO + syncExceptionHandler) {
-                            runCatching {
-                                restorePhase4AccountingFromCloud(cRef, aDao)
-                                trySend(snapshot.size())
-                            }
-                        }
-                    }
-                }
-        }
-
-        val jlnListener = accountingDao?.let { aDao ->
-            cRef.collection("journal_lines")
-                .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
-                    if (error == null && snapshot != null) {
-                        updateCollectionSyncMetadata("journal_lines", snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
-                        scope.launch(Dispatchers.IO + syncExceptionHandler) {
-                            runCatching {
-                                restorePhase4AccountingFromCloud(cRef, aDao)
-                                trySend(snapshot.size())
-                            }
-                        }
-                    }
-                }
-        }
-
-        val opsCollections = listOf(
-            "shift_production_logs",
-            "press_machines",
-            "tool_custodies",
-            "daily_checklists",
-            "employee_tasks",
-            "seqaofa_entries",
-            "in_transit_shipments",
-            "financial_budgets",
-            "employee_rewards"
-        )
-        val opsListeners = operationsDao?.let { oDao ->
-            opsCollections.map { colName ->
-                cRef.collection(colName)
-                    .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
-                        if (error == null && snapshot != null) {
-                            updateCollectionSyncMetadata(colName, snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
-                            scope.launch(Dispatchers.IO + syncExceptionHandler) {
-                                runCatching {
-                                    restoreFactoryOperationsFromCloud(cRef, oDao)
-                                    trySend(snapshot.size())
-                                }
-                            }
-                        }
-                    }
             }
-        } ?: emptyList()
+
+            accountingDao?.let { aDao ->
+                listOf("journal_entries", "journal_lines").forEach { accCol ->
+                    registerBranchAwareCollectionListener(
+                        collectionRef = cRef.collection(accCol),
+                        memberAccess = memberAccess,
+                        activeListeners = activeListeners
+                    ) { snapshot ->
+                        updateCollectionSyncMetadata(accCol, snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
+                        scope.launch(Dispatchers.IO + syncExceptionHandler) {
+                            runCatching {
+                                restorePhase4AccountingFromCloud(cRef, aDao)
+                                trySend(snapshot.size())
+                            }
+                        }
+                    }
+                }
+            }
+
+            val opsCollections = listOf(
+                "shift_production_logs",
+                "press_machines",
+                "tool_custodies",
+                "daily_checklists",
+                "employee_tasks",
+                "seqaofa_entries",
+                "in_transit_shipments",
+                "financial_budgets",
+                "employee_rewards"
+            )
+            operationsDao?.let { oDao ->
+                opsCollections.forEach { colName ->
+                    registerBranchAwareCollectionListener(
+                        collectionRef = cRef.collection(colName),
+                        memberAccess = memberAccess,
+                        activeListeners = activeListeners
+                    ) { snapshot ->
+                        updateCollectionSyncMetadata(colName, snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
+                        scope.launch(Dispatchers.IO + syncExceptionHandler) {
+                            runCatching {
+                                restoreFactoryOperationsFromCloud(cRef, oDao)
+                                trySend(snapshot.size())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Watch own cluster_members/{uid} document first (always allowed by allow get in firestore.rules).
+        // Operational listeners attach only when membership is active & authorized, avoiding PERMISSION_DENIED storms.
+        val memberListener = cRef.collection("cluster_members").document(cleanUid)
+            .addSnapshotListener { memberSnap, error ->
+                if (error != null) {
+                    Log.w(TAG, "Membership observer notice for $cleanUid: ${error.message}")
+                    return@addSnapshotListener
+                }
+                val parsed = parseClusterMemberAccess(memberSnap)
+                if (!parsed.isAuthorized) {
+                    activeAccess = parsed
+                    detachOperationalListeners()
+                    val statusMsg = if (!parsed.exists) {
+                        "بانتظار اعتماد وتفعيل عضوية الحساب في السيرفر (cluster_members)"
+                    } else {
+                        "عضوية الحساب مسجلة ولكنها غير مفعلة حالياً"
+                    }
+                    updateCollectionSyncMetadata("movements", hasPendingWrites = false, fromCache = true, docCount = 0, errorMsg = statusMsg)
+                    if (!parsed.exists && !attemptedBootstrap) {
+                        attemptedBootstrap = true
+                        scope.launch(Dispatchers.IO + syncExceptionHandler) {
+                            runCatching {
+                                ensureOwnClusterMemberRegistration(cleanCluster, null, fbUser.uid, fbUser.email)
+                            }
+                        }
+                    }
+                    return@addSnapshotListener
+                }
+
+                val prev = activeAccess
+                val needsAttach = synchronized(activeListeners) { activeListeners.isEmpty() } ||
+                    prev == null ||
+                    !prev.isAuthorized ||
+                    prev.roleKey != parsed.roleKey ||
+                    prev.branch != parsed.branch
+                activeAccess = parsed
+                if (needsAttach) {
+                    detachOperationalListeners()
+                    attachOperationalListeners(parsed)
+                    trySend(1)
+                }
+            }
 
         awaitClose {
-            epochListener.remove()
-            tombListener.remove()
-            invListener.remove()
-            movListener.remove()
-            custListener.remove()
-            prodListener.remove()
-            weightsListener.remove()
-            fiListener.remove()
-            cbListener.remove()
-            whListener.remove()
-            payListener.remove()
-            trfListener.remove()
-            smListener.remove()
-            halfaListener.remove()
-            closingListener.remove()
-            invMovListener?.remove()
-            prListener?.remove()
-            poListener?.remove()
-            qcListener?.remove()
-            jrnListener?.remove()
-            jlnListener?.remove()
-            opsListeners.forEach { it.remove() }
+            runCatching { memberListener.remove() }
+            detachOperationalListeners()
         }
     }
 

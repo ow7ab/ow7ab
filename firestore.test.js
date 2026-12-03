@@ -1845,6 +1845,41 @@ test("30. Financial Budgets, Employee Rewards, and Seqaofa Entries: strict finan
   await assertSucceeds(cAdm.collection("seqaofa_entries").doc("SEQ-SD-1").delete());
 });
 
+test("31. Global branch alias ('كل الفروع (السودان ومصر)') grants cross-branch read while unprovisioned UID stays isolated", async () => {
+  await seedClusterRbac();
+  const GLOBAL_ACC_UID = "global_acc_920";
+  const UNPROVISIONED_UID = "unprovisioned_user_921";
 
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const cRef = ctx.firestore().collection("erp_clusters").doc(CLUSTER);
+    await cRef.collection("cluster_members").doc(GLOBAL_ACC_UID).set({
+      uid: GLOBAL_ACC_UID,
+      userCode: "USR-ACC-ALL",
+      roleKey: "ACCOUNTANT",
+      branch: "كل الفروع (السودان ومصر)",
+      permissions: "الخزن,المبيعات",
+      active: true,
+    });
+    await cRef.collection("movements").doc("MOV-EG-920").set({
+      id: 920,
+      amount: 1500,
+      currency: "EGP",
+      direction: "وارد",
+      cashbox: "خزنة مصر",
+      branch: "فرع مصر والمصنع (EG-001)",
+      status: "active",
+    });
+  });
 
+  const globalAccDb = testEnv.authenticatedContext(GLOBAL_ACC_UID, { email: "global.acc@pmp.sd", email_verified: true }).firestore();
+  const unprovDb = testEnv.authenticatedContext(UNPROVISIONED_UID, { email: "pending@pmp.sd", email_verified: true }).firestore();
 
+  // Accountant with Arabic global branch label CAN read branch-tagged movements across branches
+  await assertSucceeds(globalAccDb.collection("erp_clusters").doc(CLUSTER).collection("movements").get());
+  await assertSucceeds(globalAccDb.collection("erp_clusters").doc(CLUSTER).collection("movements").doc("MOV-EG-920").get());
+
+  // Unprovisioned UID CAN read own cluster_members/{uid} doc (returns non-existent) without error,
+  // and IS denied operational collections until provisioned
+  await assertSucceeds(unprovDb.collection("erp_clusters").doc(CLUSTER).collection("cluster_members").doc(UNPROVISIONED_UID).get());
+  await assertFails(unprovDb.collection("erp_clusters").doc(CLUSTER).collection("movements").get());
+});

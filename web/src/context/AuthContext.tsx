@@ -10,7 +10,7 @@ import {
   sendPasswordResetEmail
 } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
-import { auth, firestore, googleAuthProvider, getProvisioningAuth } from '../config/firebaseConfig';
+import { auth, firestore, googleAuthProvider } from '../config/firebaseConfig';
 import { UserAccount, UserRoleType } from '../types/erp';
 import {
   resolveUserRoleType,
@@ -19,6 +19,7 @@ import {
 } from '../services/SecurityService';
 import { AccountService } from '../services/AccountService';
 import { ErpDataService, safeId } from '../services/ErpDataService';
+import { UnifiedSyncServer } from '../services/UnifiedSyncServer';
 import {
   verifyPassword,
   needsUpgradeToPbkdf2,
@@ -129,6 +130,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setLinkedAccount(sanitized);
         setSessionExpiredNotice(null);
         setDeviceSessions(registerOrUpdateDeviceSession(sanitized, loginMethod, currentDeviceId, issuedAt));
+        void UnifiedSyncServer.registerOrHeartbeatNode({
+          userCode: sanitized.userCode,
+          username: sanitized.username,
+          branch: sanitized.branch,
+          status: 'ONLINE'
+        });
 
         void createSealedSessionJson(sanitized, issuedAt, loginMethod, currentDeviceId)
           .then((payloadStr) => {
@@ -639,57 +646,77 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       assertTrustedAuthDomain();
       const previousActor = linkedAccountRef.current?.username || 'UNKNOWN';
-      const candidates = buildUsernameAuthEmailCandidates(cleanId);
-      if (candidates.length === 0) {
-        throw new Error('يرجى إدخال البريد الإلكتروني أو اسم المستخدم الصحيح للتبديل.');
-      }
+      const normalizedTarget = cleanId.toLowerCase();
 
-      // Pre-verify target account on isolated provisioning Auth instance so a failed switch NEVER breaks current session
-      const provAuth = getProvisioningAuth();
-      let verifiedEmail: string | null = null;
-      for (const emailCand of candidates) {
-        try {
-          await signInWithEmailAndPassword(provAuth, emailCand, cleanSecret);
-          verifiedEmail = emailCand;
-          break;
-        } catch {
-          // Try next candidate
-        } finally {
-          await fbSignOut(provAuth).catch(() => {});
-        }
-      }
-
-      if (!verifiedEmail) {
-        const rl = LoginRateLimiter.recordFailure(cleanId);
-        throw new Error(
-          rl.locked
-            ? `تم قفل المحاولات مؤقتاً لمدة ${formatLockDurationAr(rl.remainingSeconds)}.`
-            : `تعذر التحقق من بيانات الحساب المستهدف (متبقي ${rl.attemptsRemaining} محاولات).`
-        );
-      }
-
-      // Now atomically transition primary Firebase Auth & session state without leaking User A's UID/token
-      isSwitchingAccountRef.current = true;
+      // Verify target account credentials directly against unified SYNC-V2 Firestore user_accounts (PBKDF2)
       let targetAccount: UserAccount | null = null;
-      try {
-        explicitSignOutRef.current = false;
-        await fbSignOut(auth).catch(() => {});
-        const cred = await signInWithEmailAndPassword(auth, verifiedEmail, cleanSecret);
-        await cred.user.getIdToken(true).catch(() => {});
-        setCurrentUser(cred.user);
-        await AccountService.ensureOwnClusterMemberRegistration(null, cred.user.uid, cred.user.email).catch(() => {});
-        targetAccount = await AccountService.findSignedInUserAccount(cred.user);
-        if (!targetAccount) {
-          throw new Error('الحساب غير مرتبط بسجل موظف معتمد في المنظومة.');
+      if (auth.currentUser && !auth.currentUser.isAnonymous) {
+        try {
+          const allAccounts = await AccountService.getAllEmployees().catch(() => [] as UserAccount[]);
+          const matched = allAccounts.find((acc) => {
+            const u = (acc.username || '').trim().toLowerCase();
+            const c = (acc.userCode || '').trim().toLowerCase();
+            const e = (acc.phoneOrEmail || '').trim().toLowerCase();
+            return u === normalizedTarget || c === normalizedTarget || e === normalizedTarget;
+          });
+          if (matched && matched.pinOrPassword) {
+            const validSecret = await verifyPassword(cleanSecret, matched.pinOrPassword);
+            if (validSecret) {
+              validateAccountAccessState(matched);
+              targetAccount = matched;
+            }
+          }
+        } catch (verifyErr: any) {
+          if (verifyErr?.message && !String(verifyErr.message).includes('permission')) {
+            throw verifyErr;
+          }
         }
-        validateAccountAccessState(targetAccount);
-        await AccountService.ensureOwnClusterMemberRegistration(targetAccount, cred.user.uid, cred.user.email).catch(() => {});
-        if (resolveUserRoleType(targetAccount) === 'SUPER_ADMIN') {
-          void AccountService.syncExistingLinkedAccountsMembership();
+      }
+
+      if (!targetAccount) {
+        // Fallback: direct Firebase Auth email/password transition if no active Firestore directory session
+        const candidates = buildUsernameAuthEmailCandidates(cleanId);
+        if (candidates.length === 0) {
+          throw new Error('يرجى إدخال البريد الإلكتروني أو اسم المستخدم الصحيح للتبديل.');
         }
-        void ErpDataService.flushPendingAuditLogs();
-      } finally {
-        isSwitchingAccountRef.current = false;
+
+        isSwitchingAccountRef.current = true;
+        try {
+          let signedCred: Awaited<ReturnType<typeof signInWithEmailAndPassword>> | null = null;
+          for (const emailCand of candidates) {
+            try {
+              signedCred = await signInWithEmailAndPassword(auth, emailCand, cleanSecret);
+              break;
+            } catch {
+              // Try next candidate
+            }
+          }
+          if (!signedCred) {
+            const rl = LoginRateLimiter.recordFailure(cleanId);
+            throw new Error(
+              rl.locked
+                ? `تم قفل المحاولات مؤقتاً لمدة ${formatLockDurationAr(rl.remainingSeconds)}.`
+                : `تعذر التحقق من بيانات الحساب المستهدف (متبقي ${rl.attemptsRemaining} محاولات).`
+            );
+          }
+
+          explicitSignOutRef.current = false;
+          await signedCred.user.getIdToken(true).catch(() => {});
+          setCurrentUser(signedCred.user);
+          await AccountService.ensureOwnClusterMemberRegistration(null, signedCred.user.uid, signedCred.user.email).catch(() => {});
+          targetAccount = await AccountService.findSignedInUserAccount(signedCred.user);
+          if (!targetAccount) {
+            throw new Error('الحساب غير مرتبط بسجل موظف معتمد في المنظومة.');
+          }
+          validateAccountAccessState(targetAccount);
+          await AccountService.ensureOwnClusterMemberRegistration(targetAccount, signedCred.user.uid, signedCred.user.email).catch(() => {});
+          if (resolveUserRoleType(targetAccount) === 'SUPER_ADMIN') {
+            void AccountService.syncExistingLinkedAccountsMembership();
+          }
+          void ErpDataService.flushPendingAuditLogs();
+        } finally {
+          isSwitchingAccountRef.current = false;
+        }
       }
 
       LoginRateLimiter.recordSuccess(cleanId);

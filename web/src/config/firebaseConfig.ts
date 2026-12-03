@@ -26,6 +26,8 @@ export const firebaseConfig = {
 
 export const DEFAULT_DATABASE_ID = "ai-studio-android-glassdro-d6052420-cbc0-47dd-8cdd-8caa5e6a7248";
 export const DEFAULT_CLUSTER_CODE = "PMP-ERP-MAIN-CLUSTER";
+export const SYNC_PROTOCOL_VERSION = "SYNC-V2" as const;
+export const CLOUD_SYNC_ENDPOINT = "https://firestore.googleapis.com/v1";
 
 const app: FirebaseApp = !getApps().length ? initializeApp(firebaseConfig) : getApp();
 export const auth: Auth = getAuth(app);
@@ -49,16 +51,5 @@ try {
 
 export const firestore: Firestore = resolvedFirestore;
 export const googleAuthProvider = new GoogleAuthProvider();
-
-/**
- * Secondary isolated Firebase Auth instance used ONLY by Admin user provisioning
- * and pre-flight credential verification during account switching, so the active
- * primary workstation Firebase session is never unexpectedly displaced.
- */
-export function getProvisioningAuth(): Auth {
-  const existing = getApps().find((a) => a.name === 'pmp-auth-provisioner');
-  const provisionApp = existing || initializeApp(firebaseConfig, 'pmp-auth-provisioner');
-  return getAuth(provisionApp);
-}
 
 export default app;

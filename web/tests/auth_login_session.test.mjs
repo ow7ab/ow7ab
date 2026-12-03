@@ -278,7 +278,7 @@ test('Scenarios 9, 14, 15 & Security: No mandatory Google gate, Google is second
   const erpDataService = readRepoFile('web/src/services/ErpDataService.ts');
   const portalPage = readRepoFile('web/src/pages/PortalPage.tsx');
   const androidCloudErp = readRepoFile('app/src/main/java/com/example/data/remote/CloudErpSyncRepository.kt');
-  const androidCloudAcc = readRepoFile('app/src/main/java/com/example/data/remote/CloudAccountSyncRepository.kt');
+  const androidUnifiedSync = readRepoFile('app/src/main/java/com/example/data/remote/UnifiedSyncServerEngine.kt');
   const firestoreRules = readRepoFile('firestore.rules');
 
   // Scenario 14: Forbidden mandatory Google-first error strings must NOT exist anywhere
@@ -295,7 +295,7 @@ test('Scenarios 9, 14, 15 & Security: No mandatory Google gate, Google is second
     ['AccountService.ts', accountService],
     ['ErpDataService.ts', erpDataService],
     ['CloudErpSyncRepository.kt', androidCloudErp],
-    ['CloudAccountSyncRepository.kt', androidCloudAcc]
+    ['UnifiedSyncServerEngine.kt', androidUnifiedSync]
   ]) {
     for (const phrase of forbiddenPhrases) {
       assert.equal(

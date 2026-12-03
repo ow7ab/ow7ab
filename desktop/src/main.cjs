@@ -16,6 +16,7 @@ const fs = require('fs');
 const path = require('path');
 const { autoUpdater } = require('electron-updater');
 const { startLoopbackRendererServer } = require('./loopbackServer.cjs');
+const { createDesktopSyncBridge } = require('./syncBridge.cjs');
 const {
   isTrustedLoopbackOrigin,
   isAllowedAuthPopupUrl,
@@ -35,6 +36,7 @@ const TRAY_ICON_PATH = path.resolve(__dirname, '../build/tray-icon.png');
 let mainWindow = null;
 let tray = null;
 let localServer = null;
+let syncBridge = null;
 let trustedOrigin = '';
 let isQuitting = false;
 let latestUpdateState = {
@@ -571,6 +573,28 @@ function registerIpcHandlers() {
     };
   });
 
+  ipcMain.handle('desktop:sync-bridge-info', (event) => {
+    assertTrustedIpcSender(event);
+    if (!syncBridge) {
+      syncBridge = createDesktopSyncBridge({
+        appVersion: app.getVersion(),
+        stateFilePath: path.join(app.getPath('userData'), 'sync-v2-node.json')
+      });
+    }
+    return syncBridge.getSyncBridgeInfo();
+  });
+
+  ipcMain.handle('desktop:sync-heartbeat', (event, payload) => {
+    assertTrustedIpcSender(event);
+    if (!syncBridge) {
+      syncBridge = createDesktopSyncBridge({
+        appVersion: app.getVersion(),
+        stateFilePath: path.join(app.getPath('userData'), 'sync-v2-node.json')
+      });
+    }
+    return syncBridge.recordHeartbeat(payload || {});
+  });
+
   ipcMain.handle('desktop:get-preferences', (event) => {
     assertTrustedIpcSender(event);
     return getDesktopPreferences();
@@ -882,9 +906,14 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
+    syncBridge = createDesktopSyncBridge({
+      appVersion: app.getVersion(),
+      stateFilePath: path.join(app.getPath('userData'), 'sync-v2-node.json')
+    });
     const started = await startLoopbackRendererServer({
       rendererDistDir: RENDERER_DIST_DIR,
-      preferredPort: PREFERRED_PORT
+      preferredPort: PREFERRED_PORT,
+      syncBridge
     });
     localServer = started.server;
     trustedOrigin = started.origin;

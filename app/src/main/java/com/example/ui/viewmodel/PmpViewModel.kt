@@ -48,6 +48,9 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
     private val cloudErpSyncRepo: CloudErpSyncRepository = CloudErpSyncRepository.create(application)
     private var cloudObserverJob: Job? = null
     private var cloudObserverUid: String? = null
+    private var serverHealthJob: Job? = null
+    @Volatile
+    private var lastHealthCheckAtMs: Long = 0L
 
     private val _cloudLinkedAccounts = MutableStateFlow<List<LinkedAccountModel>>(emptyList())
     val cloudLinkedAccounts: StateFlow<List<LinkedAccountModel>> = _cloudLinkedAccounts.asStateFlow()
@@ -1092,16 +1095,33 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
             // Defer network sync slightly so initial screen displays instantly without any freeze
             kotlinx.coroutines.delay(1500)
             val initFbUser = runCatching { Firebase.auth.currentUser }.getOrNull()
-            if (initFbUser != null) {
+            if (initFbUser != null && !initFbUser.isAnonymous && isSessionAuthenticated.value) {
                 try {
                     val devId = com.example.util.BiometricPreferenceManager.getDeviceIdentifier(application)
                     val activeId = activeSessionUserId.value
                     val isMgr = currentUser.value.isSystemManager()
-                    cloudErpSyncRepo.ensureOwnClusterMemberRegistration(serverClusterCode.value, currentUser.value, initFbUser.uid, initFbUser.email)
-                    cloudErpSyncRepo.pullAndMergeCloudUsers(serverClusterCode.value, repository.getDao(), activeId, devId)
-                    cloudErpSyncRepo.syncAllLocalToCloud(serverClusterCode.value, repository.getDao(), isMgr, activeId, devId)
-                    DatabaseBackupManager.saveLocalSnapshot(application, repository.getDao())
-                    checkServerHealth()
+                    val memberAccess = cloudErpSyncRepo.ensureOwnClusterMemberRegistration(
+                        clusterCode = serverClusterCode.value,
+                        account = currentUser.value,
+                        fbUid = initFbUser.uid,
+                        fbEmail = initFbUser.email
+                    )
+                    if (memberAccess.isAuthorized) {
+                        if (memberAccess.roleKey == "ADMIN" || memberAccess.roleKey == "MANAGER") {
+                            cloudErpSyncRepo.pullAndMergeCloudUsers(serverClusterCode.value, repository.getDao(), activeId, devId)
+                        } else {
+                            cloudErpSyncRepo.pullSingleUserAccountFromCloud(serverClusterCode.value, repository.getDao(), initFbUser.uid, initFbUser.email)
+                        }
+                        cloudErpSyncRepo.syncAllLocalToCloud(serverClusterCode.value, repository.getDao(), isMgr, activeId, devId)
+                        DatabaseBackupManager.saveLocalSnapshot(application, repository.getDao())
+                        checkServerHealthThrottled(minIntervalMs = 5_000L, force = false)
+                    } else {
+                        _cloudSyncState.value = if (!memberAccess.exists) {
+                            "بانتظار اعتماد وتفعيل عضوية الحساب في السيرفر"
+                        } else {
+                            "عضوية الحساب في السيرفر غير مفعلة حالياً"
+                        }
+                    }
                 } catch (e: Exception) {
                     Log.w("PmpViewModel", "Deferred cloud cluster sync: ${e.message}")
                 }
@@ -1130,7 +1150,8 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-        if (runCatching { Firebase.auth.currentUser }.getOrNull() != null) {
+        val startupFbUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+        if (startupFbUser != null && !startupFbUser.isAnonymous && isSessionAuthenticated.value) {
             startCloudRealtimeSyncIfAuthenticated()
         }
     }
@@ -2710,21 +2731,8 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
             res.map { createdUserId ->
                 val createdAccount = repository.getDao().getUserById(createdUserId)
                 if (createdAccount != null) {
-                    val provisionedUid = if (pinOrPassword.trim().length >= 6) {
-                        val authEmail = cloudErpSyncRepo.resolveCorporateAuthEmail(username, phoneOrEmail, createdAccount.userCode)
-                        cloudErpSyncRepo.provisionFirebaseEmailAccount(authEmail, pinOrPassword.trim())
-                    } else {
-                        null
-                    }
-                    val enrichedAccount = if (!provisionedUid.isNullOrBlank()) {
-                        val updated = createdAccount.copy(remoteServerId = provisionedUid)
-                        repository.getDao().updateUserAccount(updated)
-                        updated
-                    } else {
-                        createdAccount
-                    }
-                    cloudErpSyncRepo.syncSingleUserToCloud(serverClusterCode.value, enrichedAccount)
-                    cloudErpSyncRepo.syncRbacDirectoryForAccount(serverClusterCode.value, enrichedAccount, provisionedUid)
+                    cloudErpSyncRepo.syncSingleUserToCloud(serverClusterCode.value, createdAccount)
+                    cloudErpSyncRepo.syncRbacDirectoryForAccount(serverClusterCode.value, createdAccount)
                 }
                 postMessage("تم إنشاء حساب المستخدم ($fullName) ورفعه إلى سيرفر Google Cloud للمزامنة الفورية")
                 persistAndSyncToServer()
@@ -2800,25 +2808,15 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
             res.onSuccess { user ->
                 com.example.util.UserSessionManager.suppressDestructiveResetOnSwitch = true
                 try {
-                    val cleanPin = pinInput?.trim().orEmpty()
-                    val extraEmails = listOfNotNull(
-                        user.phoneOrEmail.trim().takeIf { it.contains("@") },
-                        cloudErpSyncRepo.resolveCorporateAuthEmail(user.username, user.phoneOrEmail)
-                    )
-                    val signedIn = if (cleanPin.isNotBlank()) {
-                        cloudErpSyncRepo.signInFirebaseWithCredentialsIfAvailable(
-                            identity = user.username.ifBlank { user.userCode },
-                            secret = cleanPin,
-                            extraEmails = extraEmails
-                        )
-                    } else null
-                    if (signedIn == null) {
-                        val existingFb = runCatching { Firebase.auth.currentUser }.getOrNull()
-                        val existingEmail = existingFb?.email?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
-                        val sameUser = existingEmail.isNotBlank() &&
-                            (existingEmail in extraEmails.map { it.lowercase(java.util.Locale.ROOT) } ||
-                                user.remoteServerId == existingFb?.uid)
-                        if (existingFb != null && !sameUser) {
+                    val existingFb = runCatching { cloudErpSyncRepo.getOrEnsureActiveFirebaseUser() }.getOrNull()
+                    if (existingFb != null && !existingFb.isAnonymous) {
+                        val remoteUid = user.remoteServerId.trim()
+                        val isExplicitDifferentUid = remoteUid.length >= 20 &&
+                            !remoteUid.startsWith("CLOUD-") &&
+                            !remoteUid.startsWith("SRV-") &&
+                            !remoteUid.startsWith("USR-") &&
+                            remoteUid != existingFb.uid
+                        if (isExplicitDifferentUid) {
                             runCatching { Firebase.auth.signOut() }
                         }
                     }
@@ -3852,7 +3850,7 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val devId = com.example.util.BiometricPreferenceManager.getDeviceIdentifier(getApplication())
-                cloudErpSyncRepo.ensureOwnClusterMemberRegistration(
+                val memberAccess = cloudErpSyncRepo.ensureOwnClusterMemberRegistration(
                     clusterCode = serverClusterCode.value,
                     account = null,
                     fbUid = fbUser.uid,
@@ -3864,21 +3862,34 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                     fbUid = fbUser.uid,
                     fbEmail = fbUser.email
                 )
-                cloudErpSyncRepo.pullAndMergeCloudUsers(
-                    clusterCode = serverClusterCode.value,
-                    dao = repository.getDao(),
-                    currentActiveUserId = activeSessionUserId.value,
-                    deviceId = devId
-                )
+                if (memberAccess.isAuthorized &&
+                    (memberAccess.roleKey == "ADMIN" || memberAccess.roleKey == "MANAGER")
+                ) {
+                    cloudErpSyncRepo.pullAndMergeCloudUsers(
+                        clusterCode = serverClusterCode.value,
+                        dao = repository.getDao(),
+                        currentActiveUserId = activeSessionUserId.value,
+                        deviceId = devId
+                    )
+                }
             }
         }
     }
 
-    fun startCloudRealtimeSyncIfAuthenticated() {
+    fun startCloudRealtimeSyncIfAuthenticated(forceRestart: Boolean = false) {
+        val preCheckFb = runCatching { Firebase.auth.currentUser }.getOrNull()
+        if (!forceRestart &&
+            preCheckFb != null &&
+            !preCheckFb.isAnonymous &&
+            preCheckFb.uid == cloudObserverUid &&
+            cloudObserverJob?.isActive == true
+        ) {
+            return
+        }
         cloudObserverJob?.cancel()
         cloudObserverJob = viewModelScope.launch {
             val fbUser = runCatching { cloudErpSyncRepo.getOrEnsureActiveFirebaseUser() }.getOrNull()
-            if (fbUser == null) {
+            if (fbUser == null || fbUser.isAnonymous) {
                 _cloudSyncState.value = "الوضع المحلي النشط • جارٍ التجهيز للاتصال السحابي التلقائي"
                 return@launch
             }
@@ -3892,8 +3903,8 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
             val isMgr = currentUser.value.isSystemManager()
             val activeId = activeSessionUserId.value
 
-            // Ensure cluster_members/{uid} exists BEFORE attaching any Firestore realtime listeners
-            withContext(Dispatchers.IO) {
+            // Resolve/register cluster_members/{uid} BEFORE attaching Firestore operational listeners
+            val memberAccess = withContext(Dispatchers.IO) {
                 runCatching {
                     cloudErpSyncRepo.ensureOwnClusterMemberRegistration(
                         clusterCode = serverClusterCode.value,
@@ -3901,14 +3912,20 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                         fbUid = fbUser.uid,
                         fbEmail = fbUser.email
                     )
+                }.getOrElse {
+                    cloudErpSyncRepo.resolveClusterMemberAccess(serverClusterCode.value, fbUser.uid)
                 }
             }
 
-            // 1. Initial bidirectional sync with Google Cloud Server Cluster
-            launch(Dispatchers.IO) {
+            var initialSyncCompleted = false
+            suspend fun runInitialSyncOnceIfAuthorized(access: com.example.data.remote.ClusterMemberAccess) {
+                if (initialSyncCompleted || !access.isAuthorized) return
+                initialSyncCompleted = true
                 try {
                     cloudErpSyncRepo.pullSingleUserAccountFromCloud(serverClusterCode.value, repository.getDao(), fbUser.uid, fbUser.email)
-                    cloudErpSyncRepo.pullAndMergeCloudUsers(serverClusterCode.value, repository.getDao(), activeId, deviceId)
+                    if (access.roleKey == "ADMIN" || access.roleKey == "MANAGER") {
+                        cloudErpSyncRepo.pullAndMergeCloudUsers(serverClusterCode.value, repository.getDao(), activeId, deviceId)
+                    }
                     val localInvoices = repository.getDao().getInvoicesDirect()
                     if (localInvoices.isEmpty()) {
                         cloudErpSyncRepo.restoreCloudToLocal(serverClusterCode.value, repository.getDao(), activeId, deviceId)
@@ -3916,27 +3933,39 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                         cloudErpSyncRepo.syncAllLocalToCloud(serverClusterCode.value, repository.getDao(), isMgr, activeId, deviceId)
                     }
                     DatabaseBackupManager.saveLocalSnapshot(getApplication(), repository.getDao())
-                    checkServerHealth()
+                    checkServerHealthThrottled(minIntervalMs = 5_000L, force = false)
                 } catch (e: Exception) {
                     Log.w("PmpViewModel", "Initial auto cloud sync error: ${e.message}")
                 }
             }
 
-            // 2. Real-time multi-user listener for user accounts & permissions in the cluster
-            launch {
-                cloudErpSyncRepo.observeClusterUsersRealtime(
-                    clusterCode = serverClusterCode.value,
-                    dao = repository.getDao(),
-                    scope = viewModelScope,
-                    currentActiveUserId = { activeSessionUserId.value }
-                )
-                    .catch { Log.w("PmpViewModel", "Cluster users observer warning: ${it.message}") }
-                    .collect {
-                        checkServerHealth()
-                    }
+            // 1. Initial bidirectional sync & 2. users realtime listener only when membership is authorized
+            if (memberAccess.isAuthorized) {
+                launch(Dispatchers.IO) {
+                    runInitialSyncOnceIfAuthorized(memberAccess)
+                }
+
+                launch {
+                    cloudErpSyncRepo.observeClusterUsersRealtime(
+                        clusterCode = serverClusterCode.value,
+                        dao = repository.getDao(),
+                        scope = viewModelScope,
+                        currentActiveUserId = { activeSessionUserId.value }
+                    )
+                        .catch { Log.w("PmpViewModel", "Cluster users observer warning: ${it.message}") }
+                        .collect {
+                            checkServerHealthThrottled(minIntervalMs = 8_000L, force = false)
+                        }
+                }
+            } else {
+                _cloudSyncState.value = if (!memberAccess.exists) {
+                    "بانتظار اعتماد وتفعيل عضوية الحساب في السيرفر"
+                } else {
+                    "عضوية الحساب في السيرفر غير مفعلة حالياً"
+                }
             }
 
-            // 3. Real-time multi-user listener for ALL ERP operational collections (invoices, movements, transfers, stock_moves, payments, manufacturing, accounting)
+            // 3. Real-time listener gated cleanly on live cluster_members/{uid} snapshot
             launch {
                 cloudErpSyncRepo.observeClusterErpDataRealtime(
                     clusterCode = serverClusterCode.value,
@@ -3948,53 +3977,59 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                 )
                     .catch { Log.w("PmpViewModel", "Cluster ERP data observer warning: ${it.message}") }
                     .collect {
-                        checkServerHealth()
+                        if (!initialSyncCompleted) {
+                            val refreshedAccess = withContext(Dispatchers.IO) {
+                                cloudErpSyncRepo.resolveClusterMemberAccess(serverClusterCode.value, fbUser.uid)
+                            }
+                            if (refreshedAccess.isAuthorized) {
+                                runInitialSyncOnceIfAuthorized(refreshedAccess)
+                            }
+                        }
+                        checkServerHealthThrottled(minIntervalMs = 8_000L, force = false)
                     }
             }
 
             // 4. Optional Firebase Auth specific listeners when Google Sign-In is active
-            if (fbUser != null) {
-                launch {
-                    cloudSyncRepo.observeManagedAccounts()
-                        .catch { /* Ignore when not using linked_accounts */ }
-                        .collect { list ->
-                            _cloudLinkedAccounts.value = list
-                            list.forEach { cloudAcc ->
-                                repository.upsertAccountFromCloud(
-                                    userCode = cloudAcc.userCode,
-                                    fullName = cloudAcc.fullName,
-                                    username = cloudAcc.username,
-                                    role = cloudAcc.role,
-                                    branch = cloudAcc.branch,
-                                    permissions = cloudAcc.permissions,
-                                    serverSyncToken = cloudAcc.serverSyncToken,
-                                    linkedUid = cloudAcc.linkedUid,
-                                    active = cloudAcc.active,
-                                    activateSession = false
-                                )
-                            }
+            launch {
+                cloudSyncRepo.observeManagedAccounts()
+                    .catch { /* Ignore when not using linked_accounts */ }
+                    .collect { list ->
+                        _cloudLinkedAccounts.value = list
+                        list.forEach { cloudAcc ->
+                            repository.upsertAccountFromCloud(
+                                userCode = cloudAcc.userCode,
+                                fullName = cloudAcc.fullName,
+                                username = cloudAcc.username,
+                                role = cloudAcc.role,
+                                branch = cloudAcc.branch,
+                                permissions = cloudAcc.permissions,
+                                serverSyncToken = cloudAcc.serverSyncToken,
+                                linkedUid = cloudAcc.linkedUid,
+                                active = cloudAcc.active,
+                                activateSession = false
+                            )
                         }
-                }
-                launch {
-                    cloudSyncRepo.observeAssignedAccounts()
-                        .catch { /* Ignore listener close on sign-out */ }
-                        .collect { assignedList ->
-                            assignedList.forEach { cloudAcc ->
-                                repository.upsertAccountFromCloud(
-                                    userCode = cloudAcc.userCode,
-                                    fullName = cloudAcc.fullName,
-                                    username = cloudAcc.username,
-                                    role = cloudAcc.role,
-                                    branch = cloudAcc.branch,
-                                    permissions = cloudAcc.permissions,
-                                    serverSyncToken = cloudAcc.serverSyncToken,
-                                    linkedUid = cloudAcc.linkedUid,
-                                    active = cloudAcc.active,
-                                    activateSession = false
-                                )
-                            }
+                    }
+            }
+            launch {
+                cloudSyncRepo.observeAssignedAccounts()
+                    .catch { /* Ignore listener close on sign-out */ }
+                    .collect { assignedList ->
+                        assignedList.forEach { cloudAcc ->
+                            repository.upsertAccountFromCloud(
+                                userCode = cloudAcc.userCode,
+                                fullName = cloudAcc.fullName,
+                                username = cloudAcc.username,
+                                role = cloudAcc.role,
+                                branch = cloudAcc.branch,
+                                permissions = cloudAcc.permissions,
+                                serverSyncToken = cloudAcc.serverSyncToken,
+                                linkedUid = cloudAcc.linkedUid,
+                                active = cloudAcc.active,
+                                activateSession = false
+                            )
                         }
-                }
+                    }
             }
         }
     }
@@ -4002,11 +4037,19 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
     fun setServerClusterCode(code: String) {
         val clean = code.trim().ifBlank { CloudErpSyncRepository.DEFAULT_CLUSTER }
         serverClusterCode.value = clean
-        checkServerHealth()
+        checkServerHealthThrottled(force = true)
     }
 
-    fun checkServerHealth() {
-        viewModelScope.launch(Dispatchers.IO) {
+    fun checkServerHealthThrottled(minIntervalMs: Long = 5_000L, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && (serverHealthJob?.isActive == true || (now - lastHealthCheckAtMs) < minIntervalMs)) {
+            return
+        }
+        if (force) {
+            serverHealthJob?.cancel()
+        }
+        lastHealthCheckAtMs = now
+        serverHealthJob = viewModelScope.launch(Dispatchers.IO) {
             val report = cloudErpSyncRepo.checkServerHealth(serverClusterCode.value)
             _serverHealthReport.value = report
             if (report.isOnline) {
@@ -4015,6 +4058,10 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                 _cloudSyncState.value = report.message
             }
         }
+    }
+
+    fun checkServerHealth() {
+        checkServerHealthThrottled(force = true)
     }
 
     fun runCrossPlatformReconciliation(onComplete: ((Boolean) -> Unit)? = null) {
@@ -4229,7 +4276,7 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                     _cloudSyncState.value = "تعذر الحفظ على السيرفر: $safeMsg"
                     Log.w("PmpViewModel", "persistAndSyncToServer failure: $safeMsg")
                 }
-                checkServerHealth()
+                checkServerHealthThrottled(minIntervalMs = 4_000L, force = false)
             } catch (e: Exception) {
                 Log.w("PmpViewModel", "Background cloud sync deferred: ${e.message}")
             }
@@ -4240,6 +4287,8 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
         cloudObserverJob?.cancel()
         cloudObserverJob = null
         cloudObserverUid = null
+        serverHealthJob?.cancel()
+        serverHealthJob = null
         _cloudSyncState.value = "تم تسجيل الخروج من الجلسة"
     }
 
@@ -4391,30 +4440,17 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                         viewModelScope.launch(Dispatchers.IO) {
                             com.example.util.UserSessionManager.suppressDestructiveResetOnSwitch = true
                             try {
-                                val extraEmails = listOfNotNull(
-                                    authenticated.phoneOrEmail.trim().takeIf { it.contains("@") },
-                                    cloudErpSyncRepo.resolveCorporateAuthEmail(authenticated.username, authenticated.phoneOrEmail, authenticated.userCode)
-                                )
-                                val signedInFb = cloudErpSyncRepo.signInFirebaseWithCredentialsIfAvailable(
-                                    identity = cleanIdentity,
-                                    secret = cleanSecret,
-                                    extraEmails = extraEmails
-                                )
-                                if (signedInFb == null) {
-                                    // Never leak a prior user's Firebase session to a different logged-in account
-                                    val existingFb = runCatching { Firebase.auth.currentUser }.getOrNull()
-                                    val existingEmail = existingFb?.email?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
-                                    val matchesAuthenticated = existingEmail.isNotBlank() &&
-                                        (existingEmail in extraEmails.map { it.lowercase(java.util.Locale.ROOT) } ||
-                                            authenticated.remoteServerId == existingFb?.uid)
-                                    if (existingFb != null && !matchesAuthenticated) {
-                                        runCatching { Firebase.auth.signOut() }
-                                    }
-                                    if (cleanSecret.length >= 6 && cloudErpSyncRepo.getOrEnsureActiveFirebaseUser() == null) {
-                                        val authEmail = cloudErpSyncRepo.resolveCorporateAuthEmail(authenticated.username, authenticated.phoneOrEmail, authenticated.userCode)
-                                        cloudErpSyncRepo.provisionFirebaseEmailAccount(authEmail, cleanSecret)
-                                        cloudErpSyncRepo.signInFirebaseWithCredentialsIfAvailable(authenticated.username, cleanSecret, extraEmails)
-                                    }
+                                val existingFb = runCatching { cloudErpSyncRepo.getOrEnsureActiveFirebaseUser() }.getOrNull()
+                                val remoteUid = authenticated.remoteServerId.trim()
+                                val isExplicitDifferentUid = existingFb != null &&
+                                    !existingFb.isAnonymous &&
+                                    remoteUid.length >= 20 &&
+                                    !remoteUid.startsWith("CLOUD-") &&
+                                    !remoteUid.startsWith("SRV-") &&
+                                    !remoteUid.startsWith("USR-") &&
+                                    remoteUid != existingFb.uid
+                                if (isExplicitDifferentUid) {
+                                    runCatching { Firebase.auth.signOut() }
                                 }
                                 cloudErpSyncRepo.getOrEnsureActiveFirebaseUser()?.let { activeFb ->
                                     cloudErpSyncRepo.ensureOwnClusterMemberRegistration(
@@ -4752,20 +4788,6 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
             )
             val res = repository.generatePasswordResetCode(identity, channel, providedOtpCode = issuedOtp)
             res.onSuccess { (code, user) ->
-                if (channel.equals("EMAIL", ignoreCase = true)) {
-                    val resetEmails = listOfNotNull(
-                        user.phoneOrEmail.trim().lowercase(java.util.Locale.ROOT).takeIf { it.contains("@") },
-                        cloudErpSyncRepo.resolveCorporateAuthEmail(user.username, user.phoneOrEmail).takeIf { it.contains("@") },
-                        identity.trim().lowercase(java.util.Locale.ROOT).takeIf { it.contains("@") }
-                    ).distinct()
-                    for (em in resetEmails) {
-                        val sent = runCatching {
-                            Firebase.auth.sendPasswordResetEmail(em).await()
-                            true
-                        }.getOrDefault(false)
-                        if (sent) break
-                    }
-                }
                 refreshSecurityStateForUser(user)
                 persistAndSyncToServer()
                 onCodeReady(code, user)

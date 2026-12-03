@@ -1934,7 +1934,7 @@ abstract class PmpDatabase : RoomDatabase() {
                         branch = "كل الفروع (السودان ومصر)",
                         permissions = "الخزن,التحويلات,المبيعات,المخازن,المصنع,الأسعار,التقارير,تصدير PDF,المستخدمين,الإعدادات",
                         serverSyncToken = "SYNC-PMP-HQ-001",
-                        remoteServerId = "SRV-NODE-HQ01",
+                        remoteServerId = "SYNC-NODE-HQ01",
                         syncStatus = "APPROVED_BY_MANAGER",
                         isCurrentSession = false,
                         active = true
@@ -1949,7 +1949,7 @@ abstract class PmpDatabase : RoomDatabase() {
                         branch = "فرع السودان (SD-001)",
                         permissions = "الخزن,المبيعات,الأسعار,تصدير PDF",
                         serverSyncToken = "SYNC-PMP-SD-002",
-                        remoteServerId = "SRV-NODE-SD02",
+                        remoteServerId = "SYNC-NODE-SD02",
                         syncStatus = "APPROVED_BY_MANAGER",
                         isCurrentSession = false,
                         active = true
@@ -1964,7 +1964,7 @@ abstract class PmpDatabase : RoomDatabase() {
                         branch = "فرع مصر والمصنع (EG-001)",
                         permissions = "المصنع,التقارير",
                         serverSyncToken = "SYNC-PMP-EG-003",
-                        remoteServerId = "SRV-NODE-EG03",
+                        remoteServerId = "SYNC-NODE-EG03",
                         syncStatus = "READY_FOR_SYNC",
                         isCurrentSession = false,
                         active = true
@@ -1979,7 +1979,7 @@ abstract class PmpDatabase : RoomDatabase() {
                         branch = "مخزن حلفا (HF-001)",
                         permissions = "المخازن,التحويلات",
                         serverSyncToken = "SYNC-PMP-HF-004",
-                        remoteServerId = "SRV-NODE-HF04",
+                        remoteServerId = "SYNC-NODE-HF04",
                         syncStatus = "READY_FOR_SYNC",
                         isCurrentSession = false,
                         active = true

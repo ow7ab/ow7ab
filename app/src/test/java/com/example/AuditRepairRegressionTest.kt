@@ -451,4 +451,42 @@ class AuditRepairRegressionTest {
 
         assertTrue(backupFile.delete() || !backupFile.exists())
     }
+
+    @Test
+    fun `rbac branch normalization and membership-gated cloud listeners prevent permission denied bursts`() {
+        assertEquals("ALL", com.example.data.remote.CloudErpSyncRepository.normalizeRbacBranch("كل الفروع"))
+        assertEquals("ALL", com.example.data.remote.CloudErpSyncRepository.normalizeRbacBranch("كل الفروع (السودان ومصر)"))
+        assertEquals("ALL", com.example.data.remote.CloudErpSyncRepository.normalizeRbacBranch("السودان ومصر"))
+        assertEquals("ALL", com.example.data.remote.CloudErpSyncRepository.normalizeRbacBranch("all"))
+        assertEquals("الخرطوم", com.example.data.remote.CloudErpSyncRepository.normalizeRbacBranch("الخرطوم"))
+
+        assertTrue(com.example.data.remote.CloudErpSyncRepository.isGlobalBranchScope("كل الفروع (السودان ومصر)"))
+        assertFalse(com.example.data.remote.CloudErpSyncRepository.isGlobalBranchScope("بورتسودان"))
+
+        assertFalse(com.example.data.remote.ClusterMemberAccess(exists = false, active = true, roleKey = "ADMIN").isAuthorized)
+        assertFalse(com.example.data.remote.ClusterMemberAccess(exists = true, active = false, roleKey = "ADMIN").isAuthorized)
+        assertFalse(com.example.data.remote.ClusterMemberAccess(exists = true, active = true, roleKey = "").isAuthorized)
+        assertFalse(com.example.data.remote.ClusterMemberAccess(exists = true, active = true, roleKey = "NONE").isAuthorized)
+        assertTrue(com.example.data.remote.ClusterMemberAccess(exists = true, active = true, roleKey = "ACCOUNTANT").isAuthorized)
+
+        val cloudErp = resolveRepoFile("app/src/main/java/com/example/data/remote/CloudErpSyncRepository.kt").readText(Charsets.UTF_8)
+        assertTrue(cloudErp.contains("registerBranchAwareCollectionListener("))
+        assertTrue(cloudErp.contains("fetchCollectionQuerySnapshotBranchAware("))
+        assertTrue(cloudErp.contains("if (!memberAccess.isAuthorized)"))
+
+        val vm = resolveRepoFile("app/src/main/java/com/example/ui/viewmodel/PmpViewModel.kt").readText(Charsets.UTF_8)
+        assertTrue(vm.contains("fun checkServerHealthThrottled("))
+        assertTrue(vm.contains("preCheckFb.uid == cloudObserverUid &&"))
+
+        val rules = resolveRepoFile("firestore.rules").readText(Charsets.UTF_8)
+        assertTrue(rules.contains("كل الفروع (السودان ومصر)"))
+
+        assertFalse(cloudErp.contains("signInWithEmailAndPassword"))
+        assertFalse(cloudErp.contains("createUserWithEmailAndPassword"))
+        assertFalse(cloudErp.contains("signInAnonymously"))
+        assertFalse(cloudErp.contains("signInFirebaseWithCredentialsIfAvailable"))
+        assertFalse(vm.contains("provisionFirebaseEmailAccount"))
+        assertFalse(vm.contains("sendPasswordResetEmail("))
+    }
 }
+

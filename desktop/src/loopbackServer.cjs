@@ -35,7 +35,7 @@ function buildContentSecurityPolicy(originUrl) {
 /**
  * Starts a hardened 127.0.0.1 HTTP server serving renderer-dist with SPA fallback and strict CSP.
  */
-function startLoopbackRendererServer({ rendererDistDir, preferredPort = 47821 }) {
+function startLoopbackRendererServer({ rendererDistDir, preferredPort = 47821, syncBridge = null }) {
   return new Promise((resolve, reject) => {
     if (!fs.existsSync(rendererDistDir)) {
       reject(new Error(`Missing renderer build directory at ${rendererDistDir}. Run npm run sync:renderer.`));
@@ -51,7 +51,44 @@ function startLoopbackRendererServer({ rendererDistDir, preferredPort = 47821 })
         return;
       }
 
-      let candidate = resolveSafeRendererPath(rendererDistDir, req.url || '/');
+      const rawUrl = String(req.url || '/');
+      const pathname = rawUrl.split('?')[0];
+      if (pathname === '/api/sync/status') {
+        const bridgeInfo = syncBridge && typeof syncBridge.getSyncBridgeInfo === 'function'
+          ? syncBridge.getSyncBridgeInfo()
+          : {
+              protocolVersion: 'SYNC-V2',
+              platform: 'DESKTOP',
+              clusterCode: 'PMP-ERP-MAIN-CLUSTER',
+              endpoint: 'https://firestore.googleapis.com/v1',
+              nodeId: 'SYNC-NODE-DESKTOP-LOOPBACK',
+              deviceLabel: `Desktop (${process.platform} ${process.arch})`,
+              appVersion: '21.0.0',
+              lastHeartbeatAt: Date.now(),
+              status: 'ONLINE'
+            };
+        const payload = JSON.stringify({
+          ok: true,
+          active: true,
+          ...bridgeInfo,
+          serverTime: Date.now()
+        });
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          'X-Content-Type-Options': 'nosniff',
+          'X-Frame-Options': 'SAMEORIGIN',
+          'Referrer-Policy': 'strict-origin-when-cross-origin'
+        });
+        if (req.method === 'HEAD') {
+          res.end();
+        } else {
+          res.end(payload);
+        }
+        return;
+      }
+
+      let candidate = resolveSafeRendererPath(rendererDistDir, rawUrl);
       if (!candidate) {
         res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
         res.end('Forbidden');

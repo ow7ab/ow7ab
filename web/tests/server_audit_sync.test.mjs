@@ -173,3 +173,24 @@ test('ErpDataService and SettingsModuleView remove legacy V16 boot queries, stal
   assert.ok(settingsSrc.includes('APP_VERSION_CONTRACT'), 'SettingsModuleView must use APP_VERSION_CONTRACT');
   assert.ok(settingsSrc.includes('CloudErrorLogger'), 'SettingsModuleView must display sanitized CloudErrorLogger entries');
 });
+
+test('Unified Sync Server v2 (SYNC-V2) enforces cross-platform parity and purges all legacy server remnants', () => {
+  const firebaseCfgSrc = fs.readFileSync(path.join(SRC_DIR, 'config/firebaseConfig.ts'), 'utf8');
+  const erpDataSrc = fs.readFileSync(path.join(SRC_DIR, 'services/ErpDataService.ts'), 'utf8');
+  const accountSrc = fs.readFileSync(path.join(SRC_DIR, 'services/AccountService.ts'), 'utf8');
+  const unifiedSyncSrc = fs.readFileSync(path.join(SRC_DIR, 'services/UnifiedSyncServer.ts'), 'utf8');
+  const webServerSrc = fs.readFileSync(path.join(SRC_DIR, '..', 'server.mjs'), 'utf8');
+
+  assert.equal(firebaseCfgSrc.includes('pmp-auth-provisioner'), false, 'Legacy pmp-auth-provisioner must be deleted');
+  assert.equal(firebaseCfgSrc.includes('getProvisioningAuth'), false, 'Legacy getProvisioningAuth must be deleted');
+  assert.equal(erpDataSrc.includes('PMP-ERP-V16-CLUSTER'), false, 'Legacy V16 cluster must be purged from ErpDataService');
+  assert.equal(accountSrc.includes('provisionFirebaseEmailAccount'), false, 'Legacy email provisioner must be deleted from AccountService');
+
+  assert.ok(unifiedSyncSrc.includes("SYNC_PROTOCOL_VERSION"), 'UnifiedSyncServer must use SYNC-V2 protocol');
+  assert.ok(unifiedSyncSrc.includes("'sync_nodes'"), 'UnifiedSyncServer must register sync_nodes');
+  assert.ok(unifiedSyncSrc.includes("'sync_events'"), 'UnifiedSyncServer must publish sync_events');
+  assert.ok(unifiedSyncSrc.includes("'sync_checkpoints'"), 'UnifiedSyncServer must track sync_checkpoints');
+  assert.ok(unifiedSyncSrc.includes('getDocsFromServer'), 'UnifiedSyncServer must bypass cache for live health probe');
+  assert.ok(webServerSrc.includes('/api/sync/manifest'), 'web/server.mjs must expose /api/sync/manifest');
+});
+

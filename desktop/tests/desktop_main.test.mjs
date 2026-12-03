@@ -13,6 +13,11 @@ const DESKTOP_ROOT = path.resolve(__dirname, '..');
 
 const security = require(path.join(DESKTOP_ROOT, 'src', 'security.cjs'));
 const { startLoopbackRendererServer } = require(path.join(DESKTOP_ROOT, 'src', 'loopbackServer.cjs'));
+const {
+  createDesktopSyncBridge,
+  SYNC_PROTOCOL_VERSION,
+  UNIFIED_CLUSTER_CODE
+} = require(path.join(DESKTOP_ROOT, 'src', 'syncBridge.cjs'));
 
 function rawHttpGet(port, rawPath) {
   return new Promise((resolve, reject) => {
@@ -156,3 +161,85 @@ test('Desktop Loopback Server: serves ERP SPA routes, official PNG asset, CSP he
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('Desktop Unified Sync Bridge v2: stable node identity, status clamping, loopback /api/sync/status, and IPC wiring', async () => {
+  const os = require('os');
+  const tmpStateFile = path.join(os.tmpdir(), `pmp-sync-bridge-test-${Date.now()}.json`);
+  try {
+    const bridgeA = createDesktopSyncBridge({ appVersion: '21.0.0', stateFilePath: tmpStateFile });
+    const infoA = bridgeA.getSyncBridgeInfo();
+    assert.equal(infoA.protocolVersion, SYNC_PROTOCOL_VERSION);
+    assert.equal(infoA.protocolVersion, 'SYNC-V2');
+    assert.equal(infoA.platform, 'DESKTOP');
+    assert.equal(infoA.clusterCode, UNIFIED_CLUSTER_CODE);
+    assert.equal(infoA.clusterCode, 'PMP-ERP-MAIN-CLUSTER');
+    assert.equal(infoA.endpoint, 'https://firestore.googleapis.com/v1');
+    assert.match(infoA.nodeId, /^SYNC-NODE-DESKTOP-[A-F0-9]{12}$/);
+
+    // Second instance reading same state file reuses identical nodeId
+    const bridgeB = createDesktopSyncBridge({ appVersion: '21.0.0', stateFilePath: tmpStateFile });
+    assert.equal(bridgeB.getSyncBridgeInfo().nodeId, infoA.nodeId);
+
+    // Heartbeat updates status and clamps invalid statuses safely to ONLINE
+    const hbSyncing = bridgeA.recordHeartbeat({
+      nodeId: infoA.nodeId,
+      clusterCode: 'PMP-ERP-MAIN-CLUSTER',
+      protocolVersion: 'SYNC-V2',
+      status: 'SYNCING',
+      userCode: 'ADMIN-01',
+      timestamp: 1730000000000
+    });
+    assert.equal(hbSyncing.status, 'SYNCING');
+    assert.equal(hbSyncing.lastHeartbeatAt, 1730000000000);
+
+    const hbInvalid = bridgeA.recordHeartbeat({
+      status: 'INJECTED_INVALID',
+      nodeId: '../../bad-id'
+    });
+    assert.equal(hbInvalid.status, 'ONLINE');
+    assert.equal(hbInvalid.nodeId, infoA.nodeId);
+
+    // Loopback server exposes /api/sync/status with strict headers and SYNC-V2 payload
+    const rendererDistDir = path.join(DESKTOP_ROOT, 'renderer-dist');
+    const { server, port } = await startLoopbackRendererServer({
+      rendererDistDir,
+      preferredPort: 0,
+      syncBridge: bridgeA
+    });
+    try {
+      const syncStatusRes = await rawHttpGet(port, '/api/sync/status');
+      assert.equal(syncStatusRes.status, 200);
+      assert.ok(String(syncStatusRes.headers['content-type']).includes('application/json'));
+      assert.ok(String(syncStatusRes.headers['cache-control']).includes('no-store'));
+      assert.equal(syncStatusRes.headers['x-content-type-options'], 'nosniff');
+      const json = JSON.parse(syncStatusRes.body.toString('utf8'));
+      assert.equal(json.ok, true);
+      assert.equal(json.active, true);
+      assert.equal(json.protocolVersion, 'SYNC-V2');
+      assert.equal(json.platform, 'DESKTOP');
+      assert.equal(json.clusterCode, 'PMP-ERP-MAIN-CLUSTER');
+      assert.equal(json.nodeId, infoA.nodeId);
+
+      // Traversal must still be blocked with 403
+      const traversalRes = await rawHttpGet(port, '/../../etc/passwd');
+      assert.equal(traversalRes.status, 403);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+
+    // IPC wiring verification in main.cjs and preload.cjs
+    const mainSource = fs.readFileSync(path.join(DESKTOP_ROOT, 'src', 'main.cjs'), 'utf8');
+    assert.ok(mainSource.includes("ipcMain.handle('desktop:sync-bridge-info'"));
+    assert.ok(mainSource.includes("ipcMain.handle('desktop:sync-heartbeat'"));
+    assert.ok(mainSource.includes('createDesktopSyncBridge'));
+
+    const preloadSource = fs.readFileSync(path.join(DESKTOP_ROOT, 'src', 'preload.cjs'), 'utf8');
+    assert.ok(preloadSource.includes("ipcRenderer.invoke('desktop:sync-bridge-info')"));
+    assert.ok(preloadSource.includes("ipcRenderer.invoke('desktop:sync-heartbeat', payload)"));
+  } finally {
+    if (fs.existsSync(tmpStateFile)) {
+      fs.unlinkSync(tmpStateFile);
+    }
+  }
+});
+

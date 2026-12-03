@@ -31,6 +31,27 @@ export interface DesktopAppInfo {
   updateState: DesktopUpdateState;
 }
 
+export interface DesktopSyncBridgeInfo {
+  protocolVersion: 'SYNC-V2';
+  platform: 'DESKTOP';
+  clusterCode: string;
+  endpoint: string;
+  nodeId: string;
+  deviceLabel: string;
+  appVersion: string;
+  lastHeartbeatAt: number;
+  status: 'ONLINE' | 'SYNCING' | 'DEGRADED' | 'OFFLINE';
+}
+
+export interface DesktopSyncHeartbeatPayload {
+  nodeId: string;
+  clusterCode: string;
+  protocolVersion: 'SYNC-V2';
+  status: 'ONLINE' | 'SYNCING' | 'DEGRADED' | 'OFFLINE';
+  userCode?: string;
+  timestamp?: number;
+}
+
 export interface PmpDesktopBridge {
   isDesktop: boolean;
   platform: string;
@@ -47,6 +68,9 @@ export interface PmpDesktopBridge {
   getConnectivity: () => Promise<{ online: boolean; checkedAt: number }>;
   getPreferences: () => Promise<DesktopPreferences>;
   setPreferences: (prefs: Partial<DesktopPreferences>) => Promise<DesktopPreferences>;
+
+  getSyncBridgeInfo?: () => Promise<DesktopSyncBridgeInfo>;
+  recordSyncHeartbeat?: (payload: DesktopSyncHeartbeatPayload) => Promise<DesktopSyncBridgeInfo>;
 
   saveFile: (options: {
     title?: string;

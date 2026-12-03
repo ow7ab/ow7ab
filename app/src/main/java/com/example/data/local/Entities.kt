@@ -346,7 +346,7 @@ data class UserAccountEntity(
     val serverSyncToken: String,
     val remoteServerId: String = "",
     val syncStatus: String = "READY_FOR_SYNC", // READY_FOR_SYNC, PENDING_LINK, LINKED
-    val serverEndpoint: String = "https://api.pmp-paints-erp.com/v1",
+    val serverEndpoint: String = "https://firestore.googleapis.com/v1",
     val isCurrentSession: Boolean = false,
     val active: Boolean = true,
     val createdAt: Long = System.currentTimeMillis()

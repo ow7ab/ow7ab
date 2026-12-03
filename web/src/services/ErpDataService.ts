@@ -332,7 +332,6 @@ export type ErpCollectionName =
   | 'idempotency_requests';
 
 const STORAGE_CLUSTER_KEY = 'pmp_active_erp_cluster';
-const REMOVED_V16_CLUSTER = 'PMP-ERP-V16-CLUSTER';
 
 export const PRIMARY_CLUSTER = DEFAULT_CLUSTER_CODE; // "PMP-ERP-MAIN-CLUSTER"
 
@@ -402,7 +401,6 @@ const APPEND_ONLY_IMMUTABLE_COLLECTIONS = new Set([
 
 class ErpDataServiceImpl {
   private currentCluster: string = PRIMARY_CLUSTER;
-  private legacyPurged = false;
 
   constructor() {
     try {
@@ -414,8 +412,6 @@ class ErpDataServiceImpl {
       // Ignore storage access issues
     }
     this.currentCluster = PRIMARY_CLUSTER;
-    // Security audit fix: Do NOT trigger background unauthenticated reads/deletes against
-    // deprecated PMP-ERP-V16-CLUSTER during module initialization (caused immediate PERMISSION_DENIED).
   }
 
   get activeCluster(): string {
@@ -434,18 +430,6 @@ class ErpDataServiceImpl {
   private collectionPath(collectionName: ErpCollectionName | string, clusterOverride?: string): string {
     const cluster = safeId(clusterOverride || this.currentCluster, PRIMARY_CLUSTER);
     return `erp_clusters/${cluster}/${collectionName}`;
-  }
-
-  /**
-   * Legacy V16 cluster cleanup is explicitly blocked at firestore.rules level for security;
-   * only allow manual invocation when an authenticated primary Super Admin is signed in.
-   */
-  async purgeLegacyV16Cluster(actorAccount?: UserAccount | null): Promise<void> {
-    if (this.legacyPurged) return;
-    if (!auth.currentUser || !isSuperAdminAccount(actorAccount)) {
-      return;
-    }
-    this.legacyPurged = true;
   }
 
   private tombstoneKeysByCollection: Map<string, Set<string>> = new Map();
@@ -859,8 +843,8 @@ class ErpDataServiceImpl {
   }): Promise<string> {
     const colStr = String(params.collectionName || '').trim();
     const cluster = params.clusterOverride || PRIMARY_CLUSTER;
-    if (cluster === REMOVED_V16_CLUSTER) {
-      const err = new Error('الكتابة في الكلاستر المهجور PMP-ERP-V16-CLUSTER مرفوضة أمنياً');
+    if (cluster !== PRIMARY_CLUSTER) {
+      const err = new Error(`الكتابة مسموحة فقط على سيرفر الربط الموحد (${PRIMARY_CLUSTER})`);
       CloudErrorLogger.recordTamperAttempt('HANDLE_TRANSACTION_COMMIT', `erp_clusters/${cluster}/${colStr}`, err.message, params.actorUsername);
       throw err;
     }
@@ -989,9 +973,9 @@ class ErpDataServiceImpl {
     clusterOverride?: string,
     options?: { skipCommitValidation?: boolean; actorUsername?: string }
   ): Promise<string> {
-    if (clusterOverride === REMOVED_V16_CLUSTER) {
-      const err = new Error('الكتابة في الكلاستر المهجور PMP-ERP-V16-CLUSTER مرفوضة أمنياً');
-      CloudErrorLogger.recordError('UPSERT_BLOCKED', `erp_clusters/${REMOVED_V16_CLUSTER}/${collectionName}`, err);
+    if (clusterOverride && clusterOverride !== PRIMARY_CLUSTER) {
+      const err = new Error(`الكتابة مسموحة فقط على سيرفر الربط الموحد (${PRIMARY_CLUSTER})`);
+      CloudErrorLogger.recordError('UPSERT_BLOCKED', `erp_clusters/${clusterOverride}/${collectionName}`, err);
       throw err;
     }
 
@@ -1790,8 +1774,8 @@ class ErpDataServiceImpl {
     actorUsername?: string;
   }): Promise<void> {
     const cluster = params.clusterOverride || PRIMARY_CLUSTER;
-    if (cluster === REMOVED_V16_CLUSTER) {
-      const err = new Error('الكتابة في الكلاستر المهجور PMP-ERP-V16-CLUSTER مرفوضة أمنياً');
+    if (cluster !== PRIMARY_CLUSTER) {
+      const err = new Error(`الكتابة مسموحة فقط على سيرفر الربط الموحد (${PRIMARY_CLUSTER})`);
       CloudErrorLogger.recordTamperAttempt('COMMIT_BUNDLE', `erp_clusters/${cluster}`, err.message, params.actorUsername);
       throw err;
     }

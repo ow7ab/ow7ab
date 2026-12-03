@@ -137,6 +137,26 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  // Unified Cross-Platform Sync Server v2 (SYNC-V2) public read-only manifest (zero secrets)
+  if (safePath === '/api/sync/manifest') {
+    const body = JSON.stringify({
+      ok: true,
+      protocolVersion: 'SYNC-V2',
+      clusterCode: 'PMP-ERP-MAIN-CLUSTER',
+      endpoint: 'https://firestore.googleapis.com/v1',
+      platforms: ['ANDROID', 'WEB', 'DESKTOP'],
+      collections: ['sync_nodes', 'sync_events', 'sync_checkpoints'],
+      serverTime: Date.now()
+    });
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': Buffer.byteLength(body, 'utf8'),
+      'Cache-Control': 'no-cache, no-store, must-revalidate'
+    });
+    res.end(isHead ? undefined : body);
+    return;
+  }
+
   // Manifest JSON fallback (serves from dist first, then project public/root manifests)
   if (safePath === '/version.json' || safePath === '/releases-history.json') {
     const manifestName = path.basename(safePath);

@@ -149,6 +149,146 @@
         }
       },
       "required": ["email", "userCode", "roleKey", "branch", "active"]
+    },
+    "SyncNode": {
+      "title": "SyncNode",
+      "description": "Registered Android, Web, or Desktop runtime node connected to the Unified Cross-Platform Sync Server v2 (SYNC-V2).",
+      "type": "object",
+      "properties": {
+        "nodeId": {
+          "type": "string",
+          "description": "Unique node identifier matching the document ID."
+        },
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the authenticated node session."
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["ANDROID", "WEB", "DESKTOP"],
+          "description": "Client platform participating in the unified sync cluster."
+        },
+        "protocolVersion": {
+          "type": "string",
+          "enum": ["SYNC-V2"],
+          "description": "Unified sync protocol version."
+        },
+        "userCode": {
+          "type": "string",
+          "description": "ERP user code operating on this node."
+        },
+        "username": {
+          "type": "string",
+          "description": "ERP username operating on this node."
+        },
+        "branch": {
+          "type": "string",
+          "description": "Assigned branch scope of the node."
+        },
+        "appVersion": {
+          "type": "string",
+          "description": "Client build/version string."
+        },
+        "deviceLabel": {
+          "type": "string",
+          "description": "Human-readable device/host label."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ONLINE", "SYNCING", "DEGRADED", "OFFLINE"],
+          "description": "Current operational status of the sync node."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the node session is currently active."
+        }
+      },
+      "required": ["nodeId", "uid", "platform", "protocolVersion", "active"]
+    },
+    "SyncEvent": {
+      "title": "SyncEvent",
+      "description": "Immutable append-only cross-platform synchronization event broadcast across Android, Web, and Desktop clients.",
+      "type": "object",
+      "properties": {
+        "eventId": {
+          "type": "string",
+          "description": "Unique event identifier matching the document ID."
+        },
+        "actorUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the publisher."
+        },
+        "nodeId": {
+          "type": "string",
+          "description": "Originating SyncNode identifier."
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["ANDROID", "WEB", "DESKTOP"],
+          "description": "Originating client platform."
+        },
+        "protocolVersion": {
+          "type": "string",
+          "enum": ["SYNC-V2"],
+          "description": "Unified sync protocol version."
+        },
+        "collection": {
+          "type": "string",
+          "description": "Target ERP collection affected by the event."
+        },
+        "docId": {
+          "type": "string",
+          "description": "Affected document ID or batch marker."
+        },
+        "action": {
+          "type": "string",
+          "enum": ["UPSERT", "DELETE", "REVERSE", "FULL_SYNC", "HEARTBEAT"],
+          "description": "Synchronization operation type."
+        },
+        "summary": {
+          "type": "string",
+          "description": "Short human-readable description of the sync event."
+        }
+      },
+      "required": ["actorUid", "platform", "protocolVersion", "collection", "action"]
+    },
+    "SyncCheckpoint": {
+      "title": "SyncCheckpoint",
+      "description": "Per-collection or per-node synchronization watermark tracking cross-platform consistency.",
+      "type": "object",
+      "properties": {
+        "checkpointId": {
+          "type": "string",
+          "description": "Checkpoint identifier matching the document ID."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "Firebase Auth UID that recorded this checkpoint."
+        },
+        "nodeId": {
+          "type": "string",
+          "description": "Node identifier that recorded this checkpoint."
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["ANDROID", "WEB", "DESKTOP"],
+          "description": "Client platform that recorded this checkpoint."
+        },
+        "protocolVersion": {
+          "type": "string",
+          "enum": ["SYNC-V2"],
+          "description": "Unified sync protocol version."
+        },
+        "collection": {
+          "type": "string",
+          "description": "Collection covered by the checkpoint."
+        },
+        "recordCount": {
+          "type": "number",
+          "description": "Observed record count at checkpoint time."
+        }
+      },
+      "required": ["updatedByUid", "platform", "protocolVersion", "collection"]
     }
   },
   "firestore": {
@@ -169,6 +309,24 @@
         "$ref": "#/entities/EmailDirectoryEntry"
       },
       "description": "Pre-provisioned email-to-role bindings allowing verified Google users to claim their assigned membership safely."
+    },
+    "/erp_clusters/{clusterCode}/sync_nodes/{nodeId}": {
+      "schema": {
+        "$ref": "#/entities/SyncNode"
+      },
+      "description": "Live registry of Android, Web, and Desktop clients connected to Unified Sync Server v2."
+    },
+    "/erp_clusters/{clusterCode}/sync_events/{eventId}": {
+      "schema": {
+        "$ref": "#/entities/SyncEvent"
+      },
+      "description": "Immutable cross-platform synchronization event stream across Android, Web, and Desktop."
+    },
+    "/erp_clusters/{clusterCode}/sync_checkpoints/{checkpointId}": {
+      "schema": {
+        "$ref": "#/entities/SyncCheckpoint"
+      },
+      "description": "Collection synchronization watermarks and parity checkpoints."
     },
     "/erp_clusters/{clusterCode}/{collectionName}/{docId}": {
       "schema": {
