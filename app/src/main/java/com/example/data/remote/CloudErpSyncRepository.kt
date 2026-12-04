@@ -15,6 +15,9 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -30,6 +33,7 @@ import kotlinx.coroutines.sync.withLock
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 data class SyncDiagnosticRecord(
     val id: String = java.util.UUID.randomUUID().toString(),
@@ -594,29 +598,37 @@ class CloudErpSyncRepository(
             }
         }.getOrNull()
 
+    private val telemetryLock = Any()
+
     fun clearPendingError(errorId: String) {
-        _pendingErrors.value = _pendingErrors.value.filter { it.id != errorId }
-        _structuredErrors.value = _structuredErrors.value.filter { it.id != errorId }
+        synchronized(telemetryLock) {
+            _pendingErrors.value = _pendingErrors.value.filter { it.id != errorId }
+            _structuredErrors.value = _structuredErrors.value.filter { it.id != errorId }
+        }
     }
 
     fun clearAllPendingErrors() {
-        _pendingErrors.value = emptyList()
-        _structuredErrors.value = emptyList()
+        synchronized(telemetryLock) {
+            _pendingErrors.value = emptyList()
+            _structuredErrors.value = emptyList()
+        }
     }
 
     /**
      * Clears stale UNAUTHENTICATED errors automatically once Google Sign-In is active or a sync succeeds.
      */
     fun clearAuthPendingErrors() {
-        _structuredErrors.value = _structuredErrors.value.filterNot {
-            it.category == CloudErrorCategory.UNAUTHENTICATED
-        }
-        _pendingErrors.value = _pendingErrors.value.filterNot { rec ->
-            val msg = rec.message.lowercase(java.util.Locale.US)
-            msg.contains("unauthenticated") ||
-                msg.contains("جلسة المصادقة") ||
-                msg.contains("google sign-in") ||
-                msg.contains("تسجيل الدخول بحساب google")
+        synchronized(telemetryLock) {
+            _structuredErrors.value = _structuredErrors.value.filterNot {
+                it.category == CloudErrorCategory.UNAUTHENTICATED
+            }
+            _pendingErrors.value = _pendingErrors.value.filterNot { rec ->
+                val msg = rec.message.lowercase(java.util.Locale.US)
+                msg.contains("unauthenticated") ||
+                    msg.contains("جلسة المصادقة") ||
+                    msg.contains("google sign-in") ||
+                    msg.contains("تسجيل الدخول بحساب google")
+            }
         }
     }
 
@@ -632,13 +644,15 @@ class CloudErpSyncRepository(
             throwable = throwable,
             deviceId = deviceId
         )
-        val currentStruct = _structuredErrors.value.toMutableList()
-        // Deduplicate repeated UNAUTHENTICATED errors so background triggers never stack 17+ identical entries
-        if (entry.category == CloudErrorCategory.UNAUTHENTICATED) {
-            currentStruct.removeAll { it.category == CloudErrorCategory.UNAUTHENTICATED }
+        synchronized(telemetryLock) {
+            val currentStruct = _structuredErrors.value.toMutableList()
+            // Deduplicate repeated UNAUTHENTICATED errors so background triggers never stack 17+ identical entries
+            if (entry.category == CloudErrorCategory.UNAUTHENTICATED) {
+                currentStruct.removeAll { it.category == CloudErrorCategory.UNAUTHENTICATED }
+            }
+            currentStruct.add(0, entry)
+            _structuredErrors.value = if (currentStruct.size > 50) currentStruct.take(50) else currentStruct
         }
-        currentStruct.add(0, entry)
-        _structuredErrors.value = if (currentStruct.size > 50) currentStruct.take(50) else currentStruct
         return entry
     }
 
@@ -658,9 +672,11 @@ class CloudErpSyncRepository(
             actor = actor,
             deviceId = deviceId
         )
-        val currentStruct = _structuredErrors.value.toMutableList()
-        currentStruct.add(0, entry)
-        _structuredErrors.value = if (currentStruct.size > 50) currentStruct.take(50) else currentStruct
+        synchronized(telemetryLock) {
+            val currentStruct = _structuredErrors.value.toMutableList()
+            currentStruct.add(0, entry)
+            _structuredErrors.value = if (currentStruct.size > 50) currentStruct.take(50) else currentStruct
+        }
         recordDiagnostic(operation, "FAILED", 0, entry.sanitizedMessage, deviceId)
         RoomTransactionLogger.log(
             operation = operation,
@@ -687,9 +703,11 @@ class CloudErpSyncRepository(
             actor = actor,
             deviceId = deviceId
         )
-        val currentStruct = _structuredErrors.value.toMutableList()
-        currentStruct.add(0, entry)
-        _structuredErrors.value = if (currentStruct.size > 50) currentStruct.take(50) else currentStruct
+        synchronized(telemetryLock) {
+            val currentStruct = _structuredErrors.value.toMutableList()
+            currentStruct.add(0, entry)
+            _structuredErrors.value = if (currentStruct.size > 50) currentStruct.take(50) else currentStruct
+        }
         recordDiagnostic(operation, "FAILED", 0, entry.sanitizedMessage, deviceId)
         RoomTransactionLogger.log(
             operation = operation,
@@ -727,33 +745,35 @@ class CloudErpSyncRepository(
                 safeMessage.contains("Google Sign-In", ignoreCase = true)
             )
 
-        val current = _diagnostics.value.toMutableList()
-        // Collapse consecutive identical UNAUTHENTICATED diagnostic records into one fresh entry
-        if (isAuthFailure && current.isNotEmpty() && current.first().status == "FAILED" &&
-            (current.first().message.contains("UNAUTHENTICATED", ignoreCase = true) ||
-                current.first().message.contains("جلسة المصادقة") ||
-                current.first().message.contains("Google Sign-In", ignoreCase = true))
-        ) {
-            current[0] = record
-        } else {
-            current.add(0, record)
-        }
-        _diagnostics.value = if (current.size > 50) current.take(50) else current
-
-        if (status == "SUCCESS") {
-            _lastSuccessfulSyncTime.value = now
-            clearAuthPendingErrors()
-        } else if (status == "FAILED") {
-            val currentErrors = _pendingErrors.value.toMutableList()
-            if (isAuthFailure) {
-                currentErrors.removeAll { rec ->
-                    rec.message.contains("UNAUTHENTICATED", ignoreCase = true) ||
-                        rec.message.contains("جلسة المصادقة") ||
-                        rec.message.contains("Google Sign-In", ignoreCase = true)
-                }
+        synchronized(telemetryLock) {
+            val current = _diagnostics.value.toMutableList()
+            // Collapse consecutive identical UNAUTHENTICATED diagnostic records into one fresh entry
+            if (isAuthFailure && current.isNotEmpty() && current.first().status == "FAILED" &&
+                (current.first().message.contains("UNAUTHENTICATED", ignoreCase = true) ||
+                    current.first().message.contains("جلسة المصادقة") ||
+                    current.first().message.contains("Google Sign-In", ignoreCase = true))
+            ) {
+                current[0] = record
+            } else {
+                current.add(0, record)
             }
-            currentErrors.add(0, record)
-            _pendingErrors.value = if (currentErrors.size > 20) currentErrors.take(20) else currentErrors
+            _diagnostics.value = if (current.size > 50) current.take(50) else current
+
+            if (status == "SUCCESS") {
+                _lastSuccessfulSyncTime.value = now
+                clearAuthPendingErrors()
+            } else if (status == "FAILED") {
+                val currentErrors = _pendingErrors.value.toMutableList()
+                if (isAuthFailure) {
+                    currentErrors.removeAll { rec ->
+                        rec.message.contains("UNAUTHENTICATED", ignoreCase = true) ||
+                            rec.message.contains("جلسة المصادقة") ||
+                            rec.message.contains("Google Sign-In", ignoreCase = true)
+                    }
+                }
+                currentErrors.add(0, record)
+                _pendingErrors.value = if (currentErrors.size > 20) currentErrors.take(20) else currentErrors
+            }
         }
     }
 
@@ -1382,7 +1402,8 @@ class CloudErpSyncRepository(
         clusterCode: String,
         dao: PmpDao,
         currentActiveUserId: Long? = null,
-        deviceId: String = "ANDROID-CLIENT"
+        deviceId: String = "ANDROID-CLIENT",
+        preResolvedRoleKey: String? = null
     ): Result<Int> {
         return runCatching {
             // Clean local duplicate user accounts first
@@ -1404,30 +1425,79 @@ class CloudErpSyncRepository(
             } ?: fbUser.email?.let { em ->
                 currentLocalUsersSnapshot.firstOrNull { it.phoneOrEmail.equals(em, ignoreCase = true) }
             }
-            ensureOwnClusterMemberRegistration(cleanCluster, activeLocalAcc, fbUser.uid, fbUser.email)
-            val cloudRoleKey = resolveClusterMemberRoleKey(cleanCluster, fbUser.uid)
+            val cloudRoleKey = if (preResolvedRoleKey != null) {
+                preResolvedRoleKey
+            } else {
+                ensureOwnClusterMemberRegistration(cleanCluster, activeLocalAcc, fbUser.uid, fbUser.email)
+                resolveClusterMemberRoleKey(cleanCluster, fbUser.uid)
+            }
 
-            // 0. Pull tombstones with safe timeout (only when active cluster member)
-            if (cloudRoleKey != null) {
-                for (code in primaryClusters) {
-                    runCatching {
-                        val delSnap = kotlinx.coroutines.withTimeoutOrNull(2000L) {
-                            clusterRef(code).collection("deleted_users").get().await()
+            // 0 & 1. Fetch tombstones, user_accounts, and linked_accounts concurrently
+            val (tombstoneBatches, allCloudDocs) = coroutineScope {
+                val tombstoneTasks = if (cloudRoleKey != null) {
+                    primaryClusters.map { code ->
+                        async {
+                            runCatching {
+                                kotlinx.coroutines.withTimeoutOrNull(2000L) {
+                                    clusterRef(code).collection("deleted_users").get().await()
+                                }?.documents?.mapNotNull { it.data }.orEmpty()
+                            }.getOrDefault(emptyList())
                         }
-                        val delList = delSnap?.documents?.mapNotNull { it.data }
-                        if (!delList.isNullOrEmpty()) {
-                            DeletedAccountsRegistry.mergeRemoteTombstones(delList)
+                    } + async {
+                        runCatching {
+                            kotlinx.coroutines.withTimeoutOrNull(1500L) {
+                                firestore.collection("deleted_accounts").get().await()
+                            }?.documents?.mapNotNull { it.data }.orEmpty()
+                        }.getOrDefault(emptyList())
+                    }
+                } else {
+                    emptyList()
+                }
+
+                val userDocTasks = mutableListOf<kotlinx.coroutines.Deferred<List<com.google.firebase.firestore.DocumentSnapshot>>>()
+                if (cloudRoleKey == "ADMIN" || cloudRoleKey == "MANAGER") {
+                    for (code in primaryClusters) {
+                        userDocTasks += async {
+                            runCatching {
+                                kotlinx.coroutines.withTimeoutOrNull(2500L) {
+                                    clusterRef(code).collection("user_accounts").get().await()
+                                }?.documents.orEmpty()
+                            }.getOrDefault(emptyList())
                         }
+                    }
+                } else if (cloudRoleKey != null && activeLocalAcc?.userCode?.isNotBlank() == true) {
+                    val ownDocId = safeId(activeLocalAcc.userCode, "USR-${activeLocalAcc.id}")
+                    userDocTasks += async {
+                        runCatching {
+                            val ownSnap = kotlinx.coroutines.withTimeoutOrNull(2000L) {
+                                clusterRef(cleanCluster).collection("user_accounts").document(ownDocId).get().await()
+                            }
+                            if (ownSnap != null && ownSnap.exists()) listOf(ownSnap) else emptyList()
+                        }.getOrDefault(emptyList())
                     }
                 }
-                runCatching {
-                    val rootDelSnap = kotlinx.coroutines.withTimeoutOrNull(1500L) {
-                        firestore.collection("deleted_accounts").get().await()
-                    }
-                    val rootDelList = rootDelSnap?.documents?.mapNotNull { it.data }
-                    if (!rootDelList.isNullOrEmpty()) {
-                        DeletedAccountsRegistry.mergeRemoteTombstones(rootDelList)
-                    }
+
+                userDocTasks += async {
+                    runCatching {
+                        kotlinx.coroutines.withTimeoutOrNull(1500L) {
+                            firestore.collection("linked_accounts").whereEqualTo("ownerId", fbUser.uid).get().await()
+                        }?.documents.orEmpty()
+                    }.getOrDefault(emptyList())
+                }
+                userDocTasks += async {
+                    runCatching {
+                        kotlinx.coroutines.withTimeoutOrNull(1500L) {
+                            firestore.collection("linked_accounts").whereEqualTo("linkedUid", fbUser.uid).get().await()
+                        }?.documents.orEmpty()
+                    }.getOrDefault(emptyList())
+                }
+
+                tombstoneTasks.awaitAll() to userDocTasks.awaitAll().flatten()
+            }
+
+            tombstoneBatches.forEach { delList ->
+                if (delList.isNotEmpty()) {
+                    DeletedAccountsRegistry.mergeRemoteTombstones(delList)
                 }
             }
 
@@ -1448,51 +1518,9 @@ class CloudErpSyncRepository(
             val seenKeys = mutableSetOf<String>()
             var mergedCount = 0
 
-            // Collect user documents from primary clusters only for Admin / Manager (aligned with firestore.rules list rule)
-            val allCloudDocs = mutableListOf<com.google.firebase.firestore.DocumentSnapshot>()
-            if (cloudRoleKey == "ADMIN" || cloudRoleKey == "MANAGER") {
-                for (code in primaryClusters) {
-                    runCatching {
-                        val snap = kotlinx.coroutines.withTimeoutOrNull(2500L) {
-                            clusterRef(code).collection("user_accounts").get().await()
-                        }
-                        if (snap != null) {
-                            allCloudDocs.addAll(snap.documents)
-                        }
-                    }
-                }
-            } else if (cloudRoleKey != null && activeLocalAcc?.userCode?.isNotBlank() == true) {
-                // Non-Admin active members only fetch their own single user_accounts document via allow get
-                val ownDocId = safeId(activeLocalAcc.userCode, "USR-${activeLocalAcc.id}")
-                runCatching {
-                    val ownSnap = kotlinx.coroutines.withTimeoutOrNull(2000L) {
-                        clusterRef(cleanCluster).collection("user_accounts").document(ownDocId).get().await()
-                    }
-                    if (ownSnap != null && ownSnap.exists()) {
-                        allCloudDocs.add(ownSnap)
-                    }
-                }
-            }
-
-            // Query linked_accounts strictly filtered by ownerId / linkedUid (rules are not filters)
-            runCatching {
-                val ownedSnap = kotlinx.coroutines.withTimeoutOrNull(1500L) {
-                    firestore.collection("linked_accounts").whereEqualTo("ownerId", fbUser.uid).get().await()
-                }
-                if (ownedSnap != null) {
-                    allCloudDocs.addAll(ownedSnap.documents)
-                }
-            }
-            runCatching {
-                val assignedSnap = kotlinx.coroutines.withTimeoutOrNull(1500L) {
-                    firestore.collection("linked_accounts").whereEqualTo("linkedUid", fbUser.uid).get().await()
-                }
-                if (assignedSnap != null) {
-                    allCloudDocs.addAll(assignedSnap.documents)
-                }
-            }
-
             if (allCloudDocs.isEmpty()) return@runCatching 0
+
+            val consolidationEntries = mutableListOf<Pair<String, Map<String, Any>>>()
 
             for (doc in allCloudDocs) {
                 val code = doc.getString("userCode") ?: doc.id
@@ -1554,22 +1582,25 @@ class CloudErpSyncRepository(
                     createdAt = doc.getLong("createdAt") ?: existing?.createdAt ?: System.currentTimeMillis()
                 )
 
-                if (existing != null) {
+                val savedId = if (existing != null) {
                     if (existing != entity) {
                         dao.updateUserAccount(entity)
                     }
                     val idx = localUsers.indexOf(existing)
                     if (idx >= 0) localUsers[idx] = entity
+                    entity.id
                 } else {
                     val newId = dao.insertUserAccount(entity.copy(id = 0L))
                     localUsers.add(entity.copy(id = newId))
+                    newId
                 }
 
-                // Propagate unified account only when signed in as Admin for cross-cluster consolidation
+                // Queue unified account propagation in batch when signed in as Admin for cross-cluster consolidation
                 if (cloudRoleKey == "ADMIN" && cleanCluster != DEFAULT_CLUSTER) {
-                    runCatching {
-                        val userMap = mapOf(
-                            "id" to entity.id,
+                    val docId = safeId(entity.userCode, "USR-$savedId")
+                    consolidationEntries.add(
+                        docId to mapOf(
+                            "id" to savedId,
                             "userCode" to entity.userCode,
                             "fullName" to entity.fullName,
                             "username" to entity.username,
@@ -1586,11 +1617,23 @@ class CloudErpSyncRepository(
                             "createdAt" to entity.createdAt,
                             "serverUpdatedAt" to FieldValue.serverTimestamp()
                         )
-                        clusterRef(DEFAULT_CLUSTER).collection("user_accounts").document(safeId(entity.userCode, "USR-${entity.id}")).set(userMap, SetOptions.merge()).await()
-                    }
+                    )
                 }
 
                 mergedCount++
+            }
+
+            if (consolidationEntries.isNotEmpty()) {
+                val defaultUsersCol = clusterRef(DEFAULT_CLUSTER).collection("user_accounts")
+                consolidationEntries.chunked(300).forEach { chunk ->
+                    runCatching {
+                        val batch = firestore.batch()
+                        chunk.forEach { (docId, userMap) ->
+                            batch.set(defaultUsersCol.document(docId), userMap, SetOptions.merge())
+                        }
+                        batch.commit().await()
+                    }
+                }
             }
 
             // Post-merge cleanup: remove any historical duplicates in Room by username / userCode,
@@ -2011,7 +2054,8 @@ class CloudErpSyncRepository(
         isManager: Boolean = true,
         activeUserId: Long? = null,
         deviceId: String = "ANDROID-CLIENT",
-        invDao: ErpInventoryDao? = null
+        invDao: ErpInventoryDao? = null,
+        pullAndMergeUsersFirst: Boolean = false
     ): Result<Int> = withContext(Dispatchers.IO) {
         syncMutex.withLock {
             runCatching {
@@ -2037,13 +2081,13 @@ class CloudErpSyncRepository(
                 val cRef = clusterRef(cleanCluster)
 
                 // 0. Ensure active Firebase session has an authoritative cluster_members/{uid} registration
-                val users = dao.getUserAccountsDirect()
-                val activeLocalAccount = users.firstOrNull { it.id == activeUserId }
-                    ?: users.firstOrNull { it.isCurrentSession }
+                val initialUsers = dao.getUserAccountsDirect()
+                val initialActiveAcc = initialUsers.firstOrNull { it.id == activeUserId }
+                    ?: initialUsers.firstOrNull { it.isCurrentSession }
                     ?: fbCurrentUser.email?.let { em ->
-                        users.firstOrNull { it.phoneOrEmail.equals(em, ignoreCase = true) }
+                        initialUsers.firstOrNull { it.phoneOrEmail.equals(em, ignoreCase = true) }
                     }
-                ensureOwnClusterMemberRegistration(cleanCluster, activeLocalAccount, fbCurrentUser.uid, fbCurrentUser.email)
+                ensureOwnClusterMemberRegistration(cleanCluster, initialActiveAcc, fbCurrentUser.uid, fbCurrentUser.email)
 
                 val cloudRoleKey = resolveClusterMemberRoleKey(cleanCluster, fbCurrentUser.uid)
                     ?: throw SecurityException(
@@ -2055,8 +2099,26 @@ class CloudErpSyncRepository(
                 val isCloudDeputy = cloudRoleKey == "DEPUTY_ACCOUNTANT"
                 val canManageMasterCatalogs = isCloudAdmin || isCloudManager || isCloudAccountant || isCloudDeputy
 
+                if (pullAndMergeUsersFirst) {
+                    internalPullAndMergeCloudUsers(
+                        clusterCode = cleanCluster,
+                        dao = dao,
+                        currentActiveUserId = activeUserId,
+                        deviceId = deviceId,
+                        preResolvedRoleKey = cloudRoleKey
+                    )
+                }
+
+                val users = dao.getUserAccountsDirect()
+                val activeLocalAccount = users.firstOrNull { it.id == activeUserId }
+                    ?: users.firstOrNull { it.isCurrentSession }
+                    ?: fbCurrentUser.email?.let { em ->
+                        users.firstOrNull { it.phoneOrEmail.equals(em, ignoreCase = true) }
+                    }
+
+                val summaryLock = Any()
                 val stepSummaries = mutableListOf<SyncStepSummary>()
-                var syncedCount = 0
+                val syncedCount = AtomicInteger(0)
                 var criticalFailure: Throwable? = null
                 var anyFailure: Throwable? = null
 
@@ -2069,398 +2131,55 @@ class CloudErpSyncRepository(
                     val colPath = "erp_clusters/$cleanCluster/$collectionName"
                     try {
                         val committed = block()
-                        syncedCount += committed
-                        stepSummaries.add(
-                            SyncStepSummary(
-                                stepName = stepName,
-                                collectionPath = colPath,
-                                syncedCount = committed,
-                                success = true,
-                                message = if (committed > 0) "تم حفظ $committed سجل بنجاح" else "لا توجد سجلات جديدة للرفع"
+                        syncedCount.addAndGet(committed)
+                        synchronized(summaryLock) {
+                            stepSummaries.add(
+                                SyncStepSummary(
+                                    stepName = stepName,
+                                    collectionPath = colPath,
+                                    syncedCount = committed,
+                                    success = true,
+                                    message = if (committed > 0) "تم حفظ $committed سجل بنجاح" else "لا توجد سجلات جديدة للرفع"
+                                )
                             )
-                        )
+                        }
                     } catch (e: Throwable) {
-                        if (anyFailure == null) anyFailure = e
-                        if (critical && criticalFailure == null) criticalFailure = e
                         val entry = recordStructuredError(
                             operation = "SYNC_${collectionName.uppercase(java.util.Locale.US)}",
                             collectionPath = colPath,
                             throwable = e,
                             deviceId = deviceId
                         )
-                        stepSummaries.add(
-                            SyncStepSummary(
-                                stepName = stepName,
-                                collectionPath = colPath,
-                                syncedCount = 0,
-                                success = false,
-                                message = "${entry.category.arabicTitle}: ${entry.sanitizedMessage}"
+                        synchronized(summaryLock) {
+                            if (anyFailure == null) anyFailure = e
+                            if (critical && criticalFailure == null) criticalFailure = e
+                            stepSummaries.add(
+                                SyncStepSummary(
+                                    stepName = stepName,
+                                    collectionPath = colPath,
+                                    syncedCount = 0,
+                                    success = false,
+                                    message = "${entry.category.arabicTitle}: ${entry.sanitizedMessage}"
+                                )
                             )
-                        )
+                        }
                     }
                 }
 
-                // 0a. Sync tombstones for deleted users (Admin/Manager only; never write USR-ADMIN tombstone as non-Admin)
-                if (isCloudAdmin || isCloudManager) {
-                    runSyncStep("مزامنة شواهد حذف الحسابات", "deleted_users", critical = false) {
-                        val tombstones = DeletedAccountsRegistry.getAllTombstoneRecords().filterNot { t ->
-                            val tCode = (t["userCode"] as? String).orEmpty()
-                            val tUname = (t["username"] as? String).orEmpty()
-                            !isCloudAdmin && (tCode.equals("USR-ADMIN", ignoreCase = true) || tUname.equals("admin", ignoreCase = true))
-                        }
-                        var committed = 0
-                        tombstones.chunked(300).forEach { chunk ->
-                            val batch = firestore.batch()
-                            var chunkWrites = 0
-                            for (t in chunk) {
-                                val tCode = t["userCode"] as? String ?: ""
-                                val tUname = t["username"] as? String ?: ""
-                                val tDocId = safeId(tCode.ifBlank { tUname }, "DEL")
-                                if (tDocId.isNotBlank()) {
-                                    batch.set(cRef.collection("deleted_users").document(tDocId), t, SetOptions.merge())
-                                    chunkWrites++
-                                }
-                            }
-                            if (chunkWrites > 0) {
-                                batch.commit().await()
-                                committed += chunkWrites
-                            }
-                        }
-                        committed
-                    }
-                }
-
-                // 0b. مزامنة شواهد الحذف الشاملة لكافة السجلات وتطهير المحلي
+                // 0b. Pull cluster epoch & deleted_records tombstones concurrently before reading local data
                 runCatching {
-                    val epochSnap = cRef.collection("system_metadata").document("cluster_epoch").get().await()
-                    val epochTime = epochSnap.getLong("wipeTimestamp") ?: 0L
-                    val tombSnap = cRef.collection("deleted_records").get().await()
-                    val remoteTombstones = tombSnap.documents.mapNotNull { it.data }
+                    val (epochSnap, tombSnap) = coroutineScope {
+                        val epochDef = async { runCatching { cRef.collection("system_metadata").document("cluster_epoch").get().await() }.getOrNull() }
+                        val tombDef = async { runCatching { cRef.collection("deleted_records").get().await() }.getOrNull() }
+                        epochDef.await() to tombDef.await()
+                    }
+                    val epochTime = epochSnap?.getLong("wipeTimestamp") ?: 0L
+                    val remoteTombstones = tombSnap?.documents?.mapNotNull { it.data }.orEmpty()
                     DeletedRecordsRegistry.mergeRemoteTombstones(remoteTombstones, epochTime)
                     DeletedRecordsRegistry.syncWithDao(dao)
                     PmpDatabase.purgeTombstonedRecordsLocally(dao)
                 }
-                if (isCloudAdmin || isCloudManager) {
-                    runSyncStep("مزامنة شواهد السجلات المحذوفة", "deleted_records", critical = false) {
-                        val localTombs = DeletedRecordsRegistry.getAllTombstoneRecords().filter { t ->
-                            val col = (t["collection"] as? String).orEmpty()
-                            val docIdVal = (t["docId"] as? String).orEmpty()
-                            val entIdVal = (t["entityId"] as? String).orEmpty()
-                            col.isNotBlank() && (docIdVal.isNotBlank() || entIdVal.isNotBlank())
-                        }
-                        var committed = 0
-                        localTombs.chunked(300).forEach { chunk ->
-                            val tBatch = firestore.batch()
-                            var chunkWrites = 0
-                            chunk.forEach { t ->
-                                val tDocId = safeId("${t["collection"]}_${t["docId"]}", "${t["docId"]}")
-                                if (tDocId.isNotBlank()) {
-                                    tBatch.set(cRef.collection("deleted_records").document(tDocId), t, SetOptions.merge())
-                                    chunkWrites++
-                                }
-                            }
-                            if (chunkWrites > 0) {
-                                tBatch.commit().await()
-                                committed += chunkWrites
-                            }
-                        }
-                        committed
-                    }
-                }
 
-                // 0c. User Accounts & Employee Permissions (strictly aligned with firestore.rules functionUpdateUserAccount)
-                runSyncStep("مزامنة حسابات المستخدمين والصلاحيات", "user_accounts", critical = false) {
-                    val existingCloudUserIds = runCatching {
-                        if (isCloudAdmin || isCloudManager) {
-                            cRef.collection("user_accounts").get().await().documents.map { it.id }.toSet()
-                        } else emptySet()
-                    }.getOrDefault(emptySet())
-
-                    val usersToSync = (if (isCloudAdmin || isCloudManager) {
-                        users
-                    } else {
-                        users.filter {
-                            (activeLocalAccount != null && it.id == activeLocalAccount.id) ||
-                                it.id == activeUserId ||
-                                (activeUserId == null && it.isCurrentSession)
-                        }
-                    }).filterNot { DeletedAccountsRegistry.isDeleted(it.userCode, it.username, it.phoneOrEmail) }
-
-                    var committed = 0
-                    usersToSync.chunked(300).forEach { chunk ->
-                        val batch = firestore.batch()
-                        var chunkWrites = 0
-                        for (u in chunk) {
-                            val docId = safeId(u.userCode, "USR-${u.id}")
-                            val isSelfUser = activeLocalAccount != null && (
-                                u.id == activeLocalAccount.id ||
-                                    u.userCode.equals(activeLocalAccount.userCode, ignoreCase = true)
-                                )
-                            val targetIsPrivileged = u.isSuperAdminAccount() ||
-                                u.isSystemManager() ||
-                                EnterpriseRbacManager.isPrivilegedRole(u.role) ||
-                                docId.equals("USR-ADMIN", ignoreCase = true) ||
-                                u.username.equals("admin", ignoreCase = true)
-
-                            if (isCloudAdmin || (isCloudManager && !isSelfUser && !targetIsPrivileged)) {
-                                val data = mapOf(
-                                    "id" to u.id,
-                                    "userCode" to docId,
-                                    "fullName" to u.fullName.ifBlank { docId },
-                                    "username" to u.username.trim().ifBlank { docId }.take(120),
-                                    "phoneOrEmail" to u.phoneOrEmail,
-                                    "pinOrPassword" to u.pinOrPassword,
-                                    "role" to u.role,
-                                    "branch" to u.branch.ifBlank { "الخرطوم" },
-                                    "permissions" to u.permissions,
-                                    "serverSyncToken" to u.serverSyncToken,
-                                    "remoteServerId" to u.remoteServerId,
-                                    "syncStatus" to u.syncStatus,
-                                    "serverEndpoint" to u.serverEndpoint,
-                                    "active" to (if (isSelfUser) true else u.active),
-                                    "createdAt" to u.createdAt,
-                                    "serverUpdatedBy" to actor,
-                                    "serverUpdatedAt" to FieldValue.serverTimestamp()
-                                )
-                                batch.set(cRef.collection("user_accounts").document(docId), data, SetOptions.merge())
-                                chunkWrites++
-                            } else if (isSelfUser) {
-                                val selfExistsOnServer = if (isCloudAdmin || isCloudManager) {
-                                    docId in existingCloudUserIds
-                                } else {
-                                    runCatching {
-                                        cRef.collection("user_accounts").document(docId).get().await().exists()
-                                    }.getOrDefault(false)
-                                }
-                                if (selfExistsOnServer) {
-                                    // Non-Admin updating own profile uses strict whitelist matching firestore.rules
-                                    val selfData = mapOf(
-                                        "fullName" to u.fullName.ifBlank { docId },
-                                        "phoneOrEmail" to u.phoneOrEmail,
-                                        "pinOrPassword" to u.pinOrPassword,
-                                        "serverSyncToken" to u.serverSyncToken,
-                                        "deviceId" to deviceId,
-                                        "updatedAt" to System.currentTimeMillis(),
-                                        "serverUpdatedAt" to FieldValue.serverTimestamp()
-                                    )
-                                    batch.set(cRef.collection("user_accounts").document(docId), selfData, SetOptions.merge())
-                                    chunkWrites++
-                                }
-                            }
-                        }
-                        if (chunkWrites > 0) {
-                            batch.commit().await()
-                            committed += chunkWrites
-                        }
-                    }
-
-                    // Best-effort sync of email_directory entries so Google SSO users resolve exact roles & permissions
-                    if (isCloudAdmin || isCloudManager) {
-                        for (u in usersToSync) {
-                            val email = u.phoneOrEmail.trim().lowercase()
-                            if (!email.contains("@")) continue
-                            val isPriv = u.isSuperAdminAccount() || u.isSystemManager() || EnterpriseRbacManager.isPrivilegedRole(u.role)
-                            if (isCloudAdmin || !isPriv) {
-                                runCatching {
-                                    val emailKey = buildEmailDirectoryKey(email)
-                                    cRef.collection("email_directory").document(emailKey).set(
-                                        mapOf(
-                                            "email" to email,
-                                            "userCode" to safeId(u.userCode, "USR-${u.id}"),
-                                            "username" to u.username,
-                                            "roleKey" to resolveCanonicalRbacTier(u),
-                                            "branch" to u.branch.ifBlank { "الخرطوم" },
-                                            "permissions" to u.permissions.ifBlank { "صلاحية العرض" },
-                                            "active" to u.active,
-                                            "updatedAt" to System.currentTimeMillis(),
-                                            "serverUpdatedAt" to FieldValue.serverTimestamp()
-                                        ),
-                                        SetOptions.merge()
-                                    ).await()
-                                }
-                            }
-                        }
-                    }
-                    committed
-                }
-
-                // 1. Invoices & Items & Payments (Batched - excluding deleted)
-                val invoices = dao.getInvoicesDirect().filterNot {
-                    DeletedRecordsRegistry.isPreEpoch(it.createdAt) ||
-                        DeletedRecordsRegistry.isDeleted("invoices", it.id) ||
-                        DeletedRecordsRegistry.isDeleted("invoices", it.invoiceNo) ||
-                        DeletedRecordsRegistry.isDeleted("invoices", "INV-${it.id}")
-                }
-                val allItems = dao.getInvoiceItemsDirect()
-                val allPayments = dao.getInvoicePaymentsDirect()
-                runSyncStep("مزامنة فواتير المبيعات", "invoices", critical = true) {
-                    val existingInvoicesMap = runCatching {
-                        cRef.collection("invoices").get().await().documents.associateBy { it.id }
-                    }.getOrDefault(emptyMap())
-                    var committed = 0
-                    invoices.chunked(200).forEach { chunk ->
-                        val batch = firestore.batch()
-                        var chunkWrites = 0
-                        for (inv in chunk) {
-                            val invItems = allItems.filter { it.invoiceId == inv.id }.map { item ->
-                                mapOf(
-                                    "id" to item.id,
-                                    "description" to item.description,
-                                    "quantity" to item.quantity,
-                                    "unitPrice" to item.unitPrice,
-                                    "lineTotal" to item.lineTotal,
-                                    "productId" to (item.productId ?: 0L),
-                                    "warehouseId" to (item.warehouseId ?: 0L)
-                                )
-                            }
-                            val invPaymentsAll = allPayments.filter { it.invoiceId == inv.id }
-                            val activeInvPayments = invPaymentsAll.filter {
-                                !com.example.util.TreasuryBalanceNormalizer.isCancelledOrReversedStatus(it.status)
-                            }
-                            val paidSum = activeInvPayments.sumOf { it.amount }.coerceAtLeast(0.0)
-                            val invPayments = invPaymentsAll.map { p ->
-                                mapOf(
-                                    "id" to p.id,
-                                    "payDate" to p.payDate,
-                                    "cashbox" to p.cashbox,
-                                    "amount" to p.amount,
-                                    "note" to p.note,
-                                    "status" to p.status,
-                                    "createdBy" to p.createdBy
-                                )
-                            }
-
-                            val docId = safeId(inv.invoiceNo, "INV-${inv.id}")
-                            val existingDoc = existingInvoicesMap[docId]
-                            if (existingDoc != null) {
-                                val remoteStatus = existingDoc.getString("status").orEmpty()
-                                if (com.example.util.TreasuryBalanceNormalizer.isCancelledOrReversedStatus(remoteStatus)) {
-                                    continue
-                                }
-                                val remotePaid = existingDoc.getDouble("paidAmount") ?: 0.0
-                                val remoteCancel = existingDoc.getString("cancelReason").orEmpty()
-                                if (kotlin.math.abs(remotePaid - paidSum) < 0.01 &&
-                                    remoteStatus == inv.status &&
-                                    remoteCancel == (inv.cancelReason ?: "")
-                                ) {
-                                    continue
-                                }
-                                // Strictly honor firestore.rules isValidInvoiceSummaryUpdate() allowed keys
-                                val summaryPatch = mapOf(
-                                    "paidAmount" to paidSum,
-                                    "status" to inv.status,
-                                    "payments" to invPayments,
-                                    "cancelReason" to (inv.cancelReason ?: ""),
-                                    "updatedAt" to System.currentTimeMillis(),
-                                    "serverUpdatedBy" to actor,
-                                    "serverUpdatedAt" to FieldValue.serverTimestamp()
-                                )
-                                batch.set(cRef.collection("invoices").document(docId), summaryPatch, SetOptions.merge())
-                                chunkWrites++
-                                continue
-                            }
-
-                            val cleanCustomer = inv.customerName.trim().ifBlank { "عميل نقدي" }.take(200)
-                            val cleanCurrency = inv.currency.trim().uppercase().let { if (it in VALID_CURRENCIES) it else "SDG" }
-                            val data = mapOf(
-                                "id" to inv.id,
-                                "invoiceNo" to inv.invoiceNo,
-                                "customerId" to inv.customerId,
-                                "customerName" to cleanCustomer,
-                                "invoiceDate" to inv.invoiceDate,
-                                "currency" to cleanCurrency,
-                                "subtotal" to inv.subtotal.coerceAtLeast(0.0),
-                                "discount" to inv.discount.coerceAtLeast(0.0),
-                                "total" to inv.total.coerceAtLeast(0.0),
-                                "paidAmount" to paidSum,
-                                "notes" to inv.notes,
-                                "status" to inv.status,
-                                "cancelReason" to (inv.cancelReason ?: ""),
-                                "createdBy" to inv.createdBy,
-                                "createdAt" to inv.createdAt,
-                                "serverUpdatedBy" to actor,
-                                "serverUpdatedAt" to FieldValue.serverTimestamp()
-                            )
-                            val invValidation = validateTransactionCommitPayload("invoices", docId, data)
-                            if (!invValidation.valid) {
-                                recordTamperAttempt("SYNC_INVOICES_VALIDATION", "erp_clusters/$cleanCluster/invoices/$docId", invValidation.reason, actor)
-                                logValidationViolationToAudit(cleanCluster, actor, "TAMPER_ATTEMPT_BLOCKED", "تم حظر مزامنة فاتورة تالفة/مشبوهة [$docId]: ${invValidation.reason}")
-                                continue
-                            }
-                            batch.set(cRef.collection("invoices").document(docId), data + mapOf("items" to invItems, "payments" to invPayments), SetOptions.merge())
-                            chunkWrites++
-                        }
-                        if (chunkWrites > 0) {
-                            batch.commit().await()
-                            committed += chunkWrites
-                        }
-                    }
-                    committed
-                }
-
-                // Ensure standalone invoice_payments collection stays synced & reversed cleanly
-                val existingPayDocs = runCatching {
-                    cRef.collection("invoice_payments").get().await().documents.associateBy { it.id }
-                }.getOrDefault(emptyMap())
-                if (allPayments.isNotEmpty()) {
-                    runSyncStep("مزامنة سجل دفعات الفواتير", "invoice_payments", critical = false) {
-                        var payCommitted = 0
-                        allPayments.chunked(200).forEach { payChunk ->
-                            val payBatch = firestore.batch()
-                            var writes = 0
-                            for (p in payChunk) {
-                                val pDocId = safeId("PAY-${p.id}", "PAY-${p.id}")
-                                val serverPay = existingPayDocs[pDocId]
-                                if (serverPay == null) {
-                                    payBatch.set(
-                                        cRef.collection("invoice_payments").document(pDocId),
-                                        mapOf(
-                                            "id" to p.id,
-                                            "invoiceId" to p.invoiceId,
-                                            "payDate" to p.payDate,
-                                            "cashbox" to p.cashbox,
-                                            "amount" to p.amount,
-                                            "note" to p.note,
-                                            "status" to p.status,
-                                            "createdBy" to p.createdBy,
-                                            "createdAt" to System.currentTimeMillis(),
-                                            "serverUpdatedBy" to actor,
-                                            "serverUpdatedAt" to FieldValue.serverTimestamp()
-                                        ),
-                                        SetOptions.merge()
-                                    )
-                                    writes++
-                                } else {
-                                    val srvStatus = serverPay.getString("status").orEmpty()
-                                    if (com.example.util.TreasuryBalanceNormalizer.isCancelledOrReversedStatus(p.status) &&
-                                        !com.example.util.TreasuryBalanceNormalizer.isCancelledOrReversedStatus(srvStatus)
-                                    ) {
-                                        payBatch.set(
-                                            cRef.collection("invoice_payments").document(pDocId),
-                                            mapOf(
-                                                "status" to "reversed",
-                                                "reversalReason" to (p.reversalReason ?: "عكس دفعة فاتورة"),
-                                                "reversedAt" to System.currentTimeMillis(),
-                                                "updatedAt" to System.currentTimeMillis(),
-                                                "serverUpdatedBy" to actor,
-                                                "serverUpdatedAt" to FieldValue.serverTimestamp()
-                                            ),
-                                            SetOptions.merge()
-                                        )
-                                        writes++
-                                    }
-                                }
-                            }
-                            if (writes > 0) {
-                                payBatch.commit().await()
-                                payCommitted += writes
-                            }
-                        }
-                        payCommitted
-                    }
-                }
-
-                // 2. Financial Movements (Batched - excluding deleted; requires treasury authorization in rules)
                 val canPushTreasury = isCloudAdmin ||
                     isCloudManager ||
                     isCloudAccountant ||
@@ -2470,320 +2189,41 @@ class CloudErpSyncRepository(
                             EnterpriseRbacManager.hasModuleAccess(activeLocalAccount, "التحويلات") ||
                             EnterpriseRbacManager.hasModuleAccess(activeLocalAccount, "العمليات المالية")
                         ))
-                val movements = com.example.util.TreasuryBalanceNormalizer.deduplicateMovements(
-                    dao.getMovementsDirect().filterNot {
-                        DeletedRecordsRegistry.isMovementDeleted(it) ||
-                            com.example.util.TreasuryBalanceNormalizer.isLocalDemoSeedMovement(it)
-                    }
-                )
-                if (canPushTreasury) {
-                RoomTransactionLogger.log(
-                    operation = "SYNC_MOVEMENTS_DISPATCH",
-                    stage = TransactionStage.SYNC_DISPATCH,
-                    status = TraceStatus.IN_PROGRESS,
-                    entityType = "movements",
-                    details = "إرسال ${movements.size} حركة مالية إلى السحابة"
-                )
-                runSyncStep("مزامنة الحركات المالية والخزن", "movements", critical = true) {
-                    var committed = 0
-                    try {
-                        val existingMovDocs = runCatching {
-                            cRef.collection("movements").get().await().documents.associateBy { it.id }
-                        }.getOrDefault(emptyMap())
-                        movements.chunked(300).forEach { chunk ->
-                            val batch = firestore.batch()
-                            var chunkWrites = 0
-                            for (m in chunk) {
-                                val fallbackDocId = if (m.syncUuid.isNotBlank()) "MOV-${m.syncUuid}" else "MOV-${m.id}"
-                                val docId = safeId(m.cloudDocId.trim().ifBlank { fallbackDocId }, fallbackDocId)
-                                val existingServer = existingMovDocs[docId]
-                                if (existingServer != null) {
-                                    val srvStatus = existingServer.getString("status").orEmpty()
-                                    if (com.example.util.TreasuryBalanceNormalizer.isCancelledOrReversedStatus(m.status) &&
-                                        !com.example.util.TreasuryBalanceNormalizer.isCancelledOrReversedStatus(srvStatus)
-                                    ) {
-                                        val nowRev = System.currentTimeMillis()
-                                        batch.set(
-                                            cRef.collection("movements").document(docId),
-                                            mapOf(
-                                                "status" to "reversed",
-                                                "reversedByRef" to m.reversedByRef.ifBlank { "REV-${m.reference.ifBlank { docId }}" },
-                                                "reversalReason" to m.reversalReason.ifBlank { "قيد عكسي معتمد" },
-                                                "reversedAt" to (m.updatedAt.takeIf { it > 0L } ?: nowRev),
-                                                "updatedAt" to nowRev,
-                                                "serverUpdatedBy" to actor,
-                                                "serverUpdatedAt" to FieldValue.serverTimestamp()
-                                            ),
-                                            SetOptions.merge()
-                                        )
-                                        chunkWrites++
-                                    } else if (m.syncStatus != "SYNCED") {
-                                        dao.updateMovement(m.copy(syncStatus = "SYNCED"))
-                                    }
-                                    continue
-                                }
 
-                                val cleanCashbox = m.cashbox.trim().ifBlank { "خزنة السودان" }.take(120)
-                                val cleanCurrency = com.example.util.TreasuryBalanceNormalizer.resolveCanonicalCurrency(m.currency, cleanCashbox)
-                                val cleanDirection = com.example.util.TreasuryBalanceNormalizer.canonicalDirection(m.direction)
-                                val cleanAmount = kotlin.math.abs(m.amount)
-                                val data = mutableMapOf<String, Any>(
-                                    "id" to m.id,
-                                    "txDate" to m.txDate,
-                                    "cashbox" to cleanCashbox,
-                                    "currency" to cleanCurrency,
-                                    "direction" to cleanDirection,
-                                    "amount" to cleanAmount,
-                                    "description" to m.description,
-                                    "reference" to m.reference,
-                                    "status" to m.status.ifBlank { "active" },
-                                    "reversedByRef" to m.reversedByRef,
-                                    "reversalReason" to m.reversalReason,
-                                    "createdBy" to m.createdBy,
-                                    "createdAt" to m.createdAt,
-                                    "cloudDocId" to docId,
-                                    "serverUpdatedBy" to actor,
-                                    "serverUpdatedAt" to FieldValue.serverTimestamp()
-                                )
-                                if (m.syncUuid.isNotBlank()) data["syncUuid"] = m.syncUuid
-                                if (m.updatedAt > 0L) data["updatedAt"] = m.updatedAt
-                                val movValidation = validateTransactionCommitPayload("movements", docId, data)
-                                if (!movValidation.valid) {
-                                    recordTamperAttempt("SYNC_MOVEMENTS_VALIDATION", "erp_clusters/$cleanCluster/movements/$docId", movValidation.reason, actor)
-                                    logValidationViolationToAudit(cleanCluster, actor, "TAMPER_ATTEMPT_BLOCKED", "تم حظر مزامنة حركة مالية تالفة [$docId]: ${movValidation.reason}")
-                                    continue
-                                }
-                                batch.set(cRef.collection("movements").document(docId), data, SetOptions.merge())
-                                dao.updateMovement(m.copy(cloudDocId = docId, syncStatus = "SYNCED"))
-                                chunkWrites++
-                            }
-                            if (chunkWrites > 0) {
-                                batch.commit().await()
-                                committed += chunkWrites
-                            }
-                        }
-                        RoomTransactionLogger.log(
-                            operation = "SYNC_MOVEMENTS_ACK",
-                            stage = TransactionStage.SYNC_ACKNOWLEDGED,
-                            status = TraceStatus.SUCCESS,
-                            entityType = "movements",
-                            details = "تم تأكيد مزامنة $committed حركة مالية بنجاح على السيرفر"
-                        )
-                    } catch (e: Exception) {
-                        RoomTransactionLogger.recordSyncBreakage(
-                            operation = "SYNC_MOVEMENTS_TO_CLOUD",
-                            entityType = "movements",
-                            recordId = "BATCH",
-                            reason = "فشل إرسال الحركات المالية إلى السيرفر: ${e.message}",
-                            cause = e
-                        )
-                        throw e
-                    }
-                    committed
-                }
-                } // end if (canPushTreasury) for movements
-
-                // 3. Transfers (Batched - excluding deleted; requires treasury authorization in rules)
-                val transfers = dao.getTransfersDirect().filterNot {
+                // Read local Room snapshots once (after tombstone purge)
+                val invoices = dao.getInvoicesDirect().filterNot {
                     DeletedRecordsRegistry.isPreEpoch(it.createdAt) ||
-                        DeletedRecordsRegistry.isDeleted("transfers", it.id) ||
-                        DeletedRecordsRegistry.isDeleted("transfers", "TRF-${it.id}") ||
-                        (it.reference.isNotBlank() && DeletedRecordsRegistry.isDeleted("transfers", it.reference))
+                        DeletedRecordsRegistry.isDeleted("invoices", it.id) ||
+                        DeletedRecordsRegistry.isDeleted("invoices", it.invoiceNo) ||
+                        DeletedRecordsRegistry.isDeleted("invoices", "INV-${it.id}")
                 }
-                if (canPushTreasury) {
-                runSyncStep("مزامنة تحويلات الخزن", "transfers", critical = true) {
-                    var committed = 0
-                    val existingTrfDocs = runCatching {
-                        cRef.collection("transfers").get().await().documents.associateBy { it.id }
-                    }.getOrDefault(emptyMap())
-                    transfers.chunked(300).forEach { chunk ->
-                        val batch = firestore.batch()
-                        var chunkWrites = 0
-                        for (t in chunk) {
-                            val docId = safeId("TRF-${t.id}-${t.reference}", "TRF-${t.id}")
-                            val existingTrf = existingTrfDocs[docId]
-                            if (existingTrf != null) {
-                                val srvStatus = existingTrf.getString("status").orEmpty()
-                                if (com.example.util.TreasuryBalanceNormalizer.isCancelledOrReversedStatus(t.status) &&
-                                    !com.example.util.TreasuryBalanceNormalizer.isCancelledOrReversedStatus(srvStatus)
-                                ) {
-                                    val nowRev = System.currentTimeMillis()
-                                    batch.set(
-                                        cRef.collection("transfers").document(docId),
-                                        mapOf(
-                                            "status" to "reversed",
-                                            "reversedByRef" to t.reversedByRef.ifBlank { "REV-${t.reference}" },
-                                            "reversalReason" to t.reversalReason.ifBlank { "قيد عكسي معتمد" },
-                                            "reversedAt" to nowRev,
-                                            "updatedAt" to nowRev,
-                                            "serverUpdatedBy" to actor,
-                                            "serverUpdatedAt" to FieldValue.serverTimestamp()
-                                        ),
-                                        SetOptions.merge()
-                                    )
-                                    chunkWrites++
-                                } else if (t.syncStatus != "SYNCED") {
-                                    dao.updateTransfer(t.copy(syncStatus = "SYNCED"))
-                                }
-                                continue
-                            }
-                            val data = mapOf(
-                                "id" to t.id,
-                                "reference" to t.reference,
-                                "txDate" to t.txDate,
-                                "sourceCashbox" to t.sourceCashbox,
-                                "destinationCashbox" to t.destinationCashbox,
-                                "sourceCurrency" to t.sourceCurrency.trim().uppercase().let { if (it in VALID_CURRENCIES) it else "SDG" },
-                                "destinationCurrency" to t.destinationCurrency.trim().uppercase().let { if (it in VALID_CURRENCIES) it else "EGP" },
-                                "sourceAmount" to t.sourceAmount,
-                                "rate" to t.rate,
-                                "destinationAmount" to t.destinationAmount,
-                                "description" to t.description,
-                                "status" to t.status.ifBlank { "active" },
-                                "createdBy" to t.createdBy,
-                                "createdAt" to t.createdAt,
-                                "serverUpdatedBy" to actor,
-                                "serverUpdatedAt" to FieldValue.serverTimestamp()
-                            )
-                            val trfValidation = validateTransactionCommitPayload("transfers", docId, data)
-                            if (!trfValidation.valid) {
-                                recordTamperAttempt("SYNC_TRANSFERS_VALIDATION", "erp_clusters/$cleanCluster/transfers/$docId", trfValidation.reason, actor)
-                                logValidationViolationToAudit(cleanCluster, actor, "TAMPER_ATTEMPT_BLOCKED", "تم حظر مزامنة تحويل خزينة تالف [$docId]: ${trfValidation.reason}")
-                                continue
-                            }
-                            batch.set(cRef.collection("transfers").document(docId), data, SetOptions.merge())
-                            dao.updateTransfer(t.copy(syncStatus = "SYNCED"))
-                            chunkWrites++
+                val allItems = dao.getInvoiceItemsDirect()
+                val allPayments = dao.getInvoicePaymentsDirect()
+                val movements = if (canPushTreasury) {
+                    com.example.util.TreasuryBalanceNormalizer.deduplicateMovements(
+                        dao.getMovementsDirect().filterNot {
+                            DeletedRecordsRegistry.isMovementDeleted(it) ||
+                                com.example.util.TreasuryBalanceNormalizer.isLocalDemoSeedMovement(it)
                         }
-                        if (chunkWrites > 0) {
-                            batch.commit().await()
-                            committed += chunkWrites
-                        }
+                    )
+                } else emptyList()
+                val transfers = if (canPushTreasury) {
+                    dao.getTransfersDirect().filterNot {
+                        DeletedRecordsRegistry.isPreEpoch(it.createdAt) ||
+                            DeletedRecordsRegistry.isDeleted("transfers", it.id) ||
+                            DeletedRecordsRegistry.isDeleted("transfers", "TRF-${it.id}") ||
+                            (it.reference.isNotBlank() && DeletedRecordsRegistry.isDeleted("transfers", it.reference))
                     }
-                    committed
-                }
-                } // end if (canPushTreasury) for transfers
-
-                // 4. Customers (Batched - excluding deleted)
+                } else emptyList()
                 val customers = dao.getCustomersDirect().filterNot {
                     DeletedRecordsRegistry.isDeleted("customers", it.id) ||
                         DeletedRecordsRegistry.isDeleted("customers", "CUST-${it.id}")
                 }
-                runSyncStep("مزامنة بيانات العملاء", "customers", critical = true) {
-                    var committed = 0
-                    customers.chunked(300).forEach { chunk ->
-                        val batch = firestore.batch()
-                        chunk.forEach { c ->
-                            val docId = "CUST-${c.id}"
-                            val data = mapOf(
-                                "id" to c.id,
-                                "name" to c.name,
-                                "phone" to c.phone,
-                                "address" to c.address,
-                                "notes" to c.notes,
-                                "active" to c.active,
-                                "serverUpdatedBy" to actor,
-                                "serverUpdatedAt" to FieldValue.serverTimestamp()
-                            )
-                            batch.set(cRef.collection("customers").document(docId), data, SetOptions.merge())
-                        }
-                        batch.commit().await()
-                        committed += chunk.size
-                    }
-                    committed
-                }
-
-                // 5. Products & Pricing (Batched - excluding deleted)
                 val products = dao.getProductsDirect().filterNot { p ->
                     DeletedRecordsRegistry.isDeleted("products", p.id) ||
                         DeletedRecordsRegistry.isDeleted("products", "PROD-${p.id}")
                 }
-                runSyncStep("مزامنة المنتجات والأصناف", "products", critical = false) {
-                    val existingProdIds = if (!canManageMasterCatalogs) {
-                        runCatching { cRef.collection("products").get().await().documents.map { it.id }.toSet() }.getOrDefault(emptySet())
-                    } else emptySet()
-                    var committed = 0
-                    products.chunked(300).forEach { chunk ->
-                        val batch = firestore.batch()
-                        var chunkWrites = 0
-                        chunk.forEach { p ->
-                            val docId = "PROD-${p.id}"
-                            if (canManageMasterCatalogs || docId !in existingProdIds) {
-                                val data = mapOf(
-                                    "id" to p.id,
-                                    "sku" to p.sku,
-                                    "name" to p.name,
-                                    "category" to p.category,
-                                    "unit" to p.unit,
-                                    "purchasePrice" to p.purchasePrice,
-                                    "salePrice" to p.salePrice,
-                                    "salePriceEgp" to p.salePriceEgp,
-                                    "minimumStock" to p.minimumStock,
-                                    "paintColor" to p.paintColor,
-                                    "packageWeight" to p.packageWeight,
-                                    "active" to p.active,
-                                    "serverUpdatedBy" to actor,
-                                    "serverUpdatedAt" to FieldValue.serverTimestamp()
-                                )
-                                batch.set(cRef.collection("products").document(docId), data, SetOptions.merge())
-                                chunkWrites++
-                            }
-                        }
-                        if (chunkWrites > 0) {
-                            batch.commit().await()
-                            committed += chunkWrites
-                        }
-                    }
-                    committed
-                }
-
-                // 5b. Poster Price List (Separated SDG & EGP Currencies)
                 val posterPrices = dao.getPosterPricesDirect()
-                if (posterPrices.isNotEmpty()) {
-                    runSyncStep("مزامنة قائمة الأسعار", "poster_prices", critical = false) {
-                        var committed = 0
-                        posterPrices.chunked(300).forEach { chunk ->
-                            val batch = firestore.batch()
-                            chunk.forEach { pp ->
-                                val isEgp = pp.currency.equals("EGP", ignoreCase = true) || pp.id.endsWith("_EGP")
-                                val cleanPrice = if (isEgp && pp.priceEgp > 0L && pp.price == pp.priceEgp * 200L) pp.priceEgp else pp.price
-                                val docId = safeId(pp.id, "${pp.weight}_${pp.kind}_${pp.currency}")
-                                val data = mapOf(
-                                    "id" to pp.id,
-                                    "weight" to pp.weight,
-                                    "kind" to pp.kind,
-                                    "price" to cleanPrice,
-                                    "priceEgp" to if (isEgp) cleanPrice else 0L,
-                                    "currency" to if (isEgp) "EGP" else "SDG",
-                                    "serverUpdatedBy" to actor,
-                                    "serverUpdatedAt" to FieldValue.serverTimestamp()
-                                )
-                                batch.set(cRef.collection("poster_prices").document(docId), data, SetOptions.merge())
-                            }
-                            batch.commit().await()
-                            committed += chunk.size
-                        }
-                        committed
-                    }
-                }
-
-                // 5c. Sync Registered Package Weights (Admin-only config collection)
-                if (isCloudAdmin) {
-                    runSyncStep("مزامنة أوزان العبوات", "config", critical = false) {
-                        val appCtx = firestore.app.applicationContext
-                        val weightMgr = com.example.util.InventoryWeightManager.getInstance(appCtx)
-                        val payload = weightMgr.exportForCloudSync().toMutableMap()
-                        payload["updatedBy"] = actor
-                        payload["serverUpdatedAt"] = FieldValue.serverTimestamp()
-                        cRef.collection("config").document("inventory_weights").set(
-                            payload,
-                            SetOptions.merge()
-                        ).await()
-                        1
-                    }
-                }
-
-                // 6. Cashboxes & Warehouses (Batched)
                 val cashboxes = dao.getCashboxesDirect()
                     .filter { cb ->
                         val cbDocId = DeletedRecordsRegistry.cashboxDocId(cb.name, cb.id)
@@ -2793,27 +2233,6 @@ class CloudErpSyncRepository(
                             !DeletedRecordsRegistry.isDeleted("cashboxes", cbDocId)
                     }
                     .distinctBy { it.name.trim().lowercase() }
-                if (cashboxes.isNotEmpty() && canManageMasterCatalogs) {
-                    runSyncStep("مزامنة تعريف الخزن", "cashboxes", critical = false) {
-                        val batch = firestore.batch()
-                        cashboxes.forEach { cb ->
-                            val docId = DeletedRecordsRegistry.cashboxDocId(cb.name, cb.id)
-                            batch.set(
-                                cRef.collection("cashboxes").document(docId),
-                                mapOf(
-                                    "id" to cb.id,
-                                    "name" to cb.name.trim(),
-                                    "docId" to docId,
-                                    "serverUpdatedAt" to FieldValue.serverTimestamp()
-                                ),
-                                SetOptions.merge()
-                            )
-                        }
-                        batch.commit().await()
-                        cashboxes.size
-                    }
-                }
-
                 val warehouses = dao.getWarehousesDirect()
                     .filterNot { wh ->
                         DeletedRecordsRegistry.isDeleted("warehouses", wh.id) ||
@@ -2821,280 +2240,28 @@ class CloudErpSyncRepository(
                             DeletedRecordsRegistry.isDeleted("warehouses", wh.name)
                     }
                     .distinctBy { it.name.trim().lowercase() }
-                if (warehouses.isNotEmpty()) {
-                    runSyncStep("مزامنة المخازن والفروع", "warehouses", critical = false) {
-                        val existingWhIds = if (!canManageMasterCatalogs) {
-                            runCatching { cRef.collection("warehouses").get().await().documents.map { it.id }.toSet() }.getOrDefault(emptySet())
-                        } else emptySet()
-                        val batch = firestore.batch()
-                        var writes = 0
-                        warehouses.forEach { wh ->
-                            val docId = "WH-${wh.id}"
-                            if (canManageMasterCatalogs || docId !in existingWhIds) {
-                                val whClass = wh.resolveWarehouseClass()
-                                batch.set(
-                                    cRef.collection("warehouses").document(docId),
-                                    mapOf(
-                                        "id" to wh.id,
-                                        "name" to wh.name.trim(),
-                                        "active" to wh.active,
-                                        "currency" to wh.currency,
-                                        "linkedCashbox" to wh.linkedCashbox,
-                                        "warehouseType" to wh.warehouseType,
-                                        "warehouseClass" to whClass.name,
-                                        "code" to wh.code.ifBlank { docId },
-                                        "branch" to wh.branch,
-                                        "allowDirectSales" to (whClass == WarehouseClass.SALES),
-                                        "allowProductionReceipt" to (whClass == WarehouseClass.FINISHED_GOODS),
-                                        "syncUuid" to wh.syncUuid.ifBlank { "WH-UUID-${wh.id}" },
-                                        "recordVersion" to wh.recordVersion,
-                                        "updatedAt" to wh.updatedAt,
-                                        "serverUpdatedBy" to actor,
-                                        "serverUpdatedAt" to FieldValue.serverTimestamp()
-                                    ),
-                                    SetOptions.merge()
-                                )
-                                writes++
-                            }
-                        }
-                        if (writes > 0) batch.commit().await()
-                        writes
-                    }
-                }
-
-                // 7. Factory Items & Raw Materials
                 val factoryItems = dao.getFactoryItemsDirect().filterNot { fi ->
                     DeletedRecordsRegistry.isDeleted("factory_items", fi.id) ||
                         DeletedRecordsRegistry.isDeleted("factory_items", "FI-${fi.id}") ||
                         DeletedRecordsRegistry.isDeleted("factory_items", fi.name)
                 }
-                if (factoryItems.isNotEmpty()) {
-                    runSyncStep("مزامنة أصناف المصنع والمواد الخام", "factory_items", critical = false) {
-                        var committed = 0
-                        factoryItems.chunked(300).forEach { chunk ->
-                            val batch = firestore.batch()
-                            chunk.forEach { fi ->
-                                val docId = "FI-${fi.id}"
-                                batch.set(
-                                    cRef.collection("factory_items").document(docId),
-                                    mapOf(
-                                        "id" to fi.id,
-                                        "name" to fi.name,
-                                        "unit" to fi.unit,
-                                        "category" to fi.category,
-                                        "itemCode" to fi.itemCode.ifBlank { "RAW-${fi.id}" },
-                                        "unitCostEgp" to fi.unitCostEgp,
-                                        "supplierName" to fi.supplierName,
-                                        "lastPurchasePrice" to fi.lastPurchasePrice,
-                                        "lastPriceCurrency" to fi.lastPriceCurrency,
-                                        "lastPriceUpdatedAt" to fi.lastPriceUpdatedAt,
-                                        "density" to fi.density,
-                                        "solidsPercent" to fi.solidsPercent,
-                                        "minStock" to fi.minStock,
-                                        "maxStock" to fi.maxStock,
-                                        "batchTrackingRequired" to fi.batchTrackingRequired,
-                                        "syncUuid" to fi.syncUuid.ifBlank { "FI-UUID-${fi.id}" },
-                                        "recordVersion" to fi.recordVersion,
-                                        "linkedToEgypt" to true,
-                                        "defaultCurrency" to "EGP",
-                                        "serverUpdatedBy" to actor,
-                                        "serverUpdatedAt" to FieldValue.serverTimestamp()
-                                    ),
-                                    SetOptions.merge()
-                                )
-                            }
-                            batch.commit().await()
-                            committed += chunk.size
-                        }
-                        committed
-                    }
-                }
-
-                // 8. Factory Movements
                 val factoryMoves = dao.getFactoryMovesDirect().filterNot { fm ->
                     DeletedRecordsRegistry.isPreEpoch(fm.createdAt) ||
                         DeletedRecordsRegistry.isDeleted("factory_moves", fm.id) ||
                         DeletedRecordsRegistry.isDeleted("factory_moves", "FM-${fm.id}")
                 }
-                if (factoryMoves.isNotEmpty()) {
-                    runSyncStep("مزامنة حركات المصنع", "factory_moves", critical = false) {
-                        var committed = 0
-                        factoryMoves.chunked(300).forEach { chunk ->
-                            val batch = firestore.batch()
-                            chunk.forEach { fm ->
-                                val docId = "FM-${fm.id}"
-                                batch.set(
-                                    cRef.collection("factory_moves").document(docId),
-                                    mapOf(
-                                        "id" to fm.id,
-                                        "moveDate" to fm.moveDate,
-                                        "kind" to fm.kind,
-                                        "itemId" to fm.itemId,
-                                        "itemName" to fm.itemName,
-                                        "qty" to fm.qty,
-                                        "machineId" to (fm.machineId ?: 0L),
-                                        "machineName" to (fm.machineName ?: ""),
-                                        "batch" to fm.batch,
-                                        "note" to fm.note,
-                                        "actor" to fm.actor,
-                                        "counterparty" to fm.counterparty,
-                                        "linked" to fm.linked,
-                                        "createdAt" to fm.createdAt,
-                                        "currency" to "EGP",
-                                        "serverUpdatedBy" to actor,
-                                        "serverUpdatedAt" to FieldValue.serverTimestamp()
-                                    ),
-                                    SetOptions.merge()
-                                )
-                            }
-                            batch.commit().await()
-                            committed += chunk.size
-                        }
-                        committed
-                    }
-                }
-
-                // 8b. Chemical Formulations
                 val formulations = dao.getFormulationsDirect().filterNot { form ->
                     DeletedRecordsRegistry.isPreEpoch(form.createdAt) ||
                         DeletedRecordsRegistry.isDeleted("lab_formulations", form.id) ||
                         DeletedRecordsRegistry.isDeleted("lab_formulations", "FORM-${form.id}") ||
                         (form.formulaNo.isNotBlank() && DeletedRecordsRegistry.isDeleted("lab_formulations", form.formulaNo))
                 }
-                val canPushSecretLab = activeLocalAccount == null ||
-                    isCloudAdmin ||
-                    isCloudManager ||
-                    com.example.util.LabSecurityManager.canCreateOrEditFormulas(activeLocalAccount) ||
-                    com.example.util.LabSecurityManager.canApproveFormulas(activeLocalAccount)
-                if (formulations.isNotEmpty() && canPushSecretLab) {
-                    runSyncStep("مزامنة تركيبات المختبر الكيميائي", "lab_formulations", critical = false) {
-                        var committed = 0
-                        formulations.chunked(250).forEach { chunk ->
-                            val batch = firestore.batch()
-                            chunk.forEach { form ->
-                                val docId = safeId(form.formulaNo, "FORM-${form.id}")
-                                val payload = mapOf(
-                                    "id" to form.id,
-                                    "syncUuid" to form.syncUuid,
-                                    "formulaNo" to form.formulaNo,
-                                    "productName" to form.productName,
-                                    "linkedProductId" to (form.linkedProductId ?: 0L),
-                                    "linkedProductSku" to form.linkedProductSku,
-                                    "category" to form.category,
-                                    "paintType" to form.paintType,
-                                    "baseKind" to form.baseKind,
-                                    "versionNumber" to form.versionNumber,
-                                    "approvalStatus" to form.approvalStatus,
-                                    "approvedBy" to form.approvedBy,
-                                    "approvedAt" to form.approvedAt,
-                                    "targetPvc" to form.targetPvc,
-                                    "calculatedPvc" to form.calculatedPvc,
-                                    "cpvcEstimated" to form.cpvcEstimated,
-                                    "totalSolidsWeight" to form.totalSolidsWeight,
-                                    "totalSolidsVolume" to form.totalSolidsVolume,
-                                    "totalBatchWeight" to form.totalBatchWeight,
-                                    "totalBatchVolume" to form.totalBatchVolume,
-                                    "calculatedDensity" to form.calculatedDensity,
-                                    "totalCost" to form.totalCost,
-                                    "costPerKg" to form.costPerKg,
-                                    "historicalTotalCost" to form.historicalTotalCost,
-                                    "historicalCostPerKg" to form.historicalCostPerKg,
-                                    "currency" to form.currency,
-                                    "changeReason" to form.changeReason,
-                                    "updatedBy" to form.updatedBy,
-                                    "updatedAt" to form.updatedAt,
-                                    "ingredientsJson" to form.ingredientsJson,
-                                    "confidentialCiphertext" to form.confidentialCiphertext,
-                                    "isConfidentialSealed" to form.isConfidentialSealed,
-                                    "technicalAnalysis" to form.technicalAnalysis,
-                                    "notes" to form.notes,
-                                    "approvedForProduction" to form.approvedForProduction,
-                                    "createdBy" to form.createdBy,
-                                    "createdAt" to form.createdAt,
-                                    "serverUpdatedBy" to actor,
-                                    "serverUpdatedAt" to FieldValue.serverTimestamp()
-                                )
-                                val summaryPayload = mapOf(
-                                    "id" to form.id,
-                                    "formulaNo" to form.formulaNo,
-                                    "productName" to form.productName,
-                                    "linkedProductId" to (form.linkedProductId ?: 0L),
-                                    "category" to form.category,
-                                    "paintType" to form.paintType,
-                                    "baseKind" to form.baseKind,
-                                    "versionNumber" to form.versionNumber,
-                                    "approvalStatus" to form.approvalStatus,
-                                    "calculatedPvc" to form.calculatedPvc,
-                                    "calculatedDensity" to form.calculatedDensity,
-                                    "costPerKg" to form.costPerKg,
-                                    "historicalCostPerKg" to form.historicalCostPerKg,
-                                    "currency" to form.currency,
-                                    "approvedForProduction" to form.approvedForProduction,
-                                    "serverUpdatedAt" to FieldValue.serverTimestamp()
-                                )
-                                batch.set(cRef.collection("lab_formulations").document(docId), payload, SetOptions.merge())
-                                batch.set(cRef.collection("lab_formula_summaries").document(docId), summaryPayload, SetOptions.merge())
-                            }
-                            batch.commit().await()
-                            committed += chunk.size
-                        }
-                        committed
-                    }
-                }
-
-                // 8c. Daily Production Batches
                 val batches = dao.getProductionBatchesDirect().filterNot { b ->
                     DeletedRecordsRegistry.isPreEpoch(b.createdAt) ||
                         DeletedRecordsRegistry.isDeleted("paint_batches", b.id) ||
                         DeletedRecordsRegistry.isDeleted("paint_batches", "BATCH-${b.id}") ||
                         (b.batchNumber.isNotBlank() && DeletedRecordsRegistry.isDeleted("paint_batches", b.batchNumber))
                 }
-                if (batches.isNotEmpty()) {
-                    runSyncStep("مزامنة تشغيلات الإنتاج", "paint_batches", critical = false) {
-                        var committed = 0
-                        batches.chunked(300).forEach { chunk ->
-                            val batch = firestore.batch()
-                            chunk.forEach { b ->
-                                val docId = safeId(b.batchNumber, "BATCH-${b.id}")
-                                val payload = mapOf(
-                                    "id" to b.id,
-                                    "batchNumber" to b.batchNumber,
-                                    "productionDate" to b.productionDate,
-                                    "formulaId" to (b.formulaId ?: 0L),
-                                    "formulaNo" to b.formulaNo,
-                                    "productName" to b.productName,
-                                    "paintType" to b.paintType,
-                                    "baseKind" to b.baseKind,
-                                    "targetPvc" to b.targetPvc,
-                                    "targetWeightKg" to b.targetWeightKg,
-                                    "actualWeightKg" to b.actualWeightKg,
-                                    "targetVolumeLiters" to b.targetVolumeLiters,
-                                    "cartonsCount" to b.cartonsCount,
-                                    "packageUnit" to b.packageUnit,
-                                    "machineId" to (b.machineId ?: 0L),
-                                    "machineName" to b.machineName,
-                                    "qualityStatus" to b.qualityStatus,
-                                    "measuredDensity" to b.measuredDensity,
-                                    "measuredViscosity" to b.measuredViscosity,
-                                    "scaledIngredientsJson" to b.scaledIngredientsJson,
-                                    "supervisorOrEngineer" to b.supervisorOrEngineer,
-                                    "shift" to b.shift,
-                                    "notes" to b.notes,
-                                    "syncStatus" to "SYNCED",
-                                    "createdAt" to b.createdAt,
-                                    "serverUpdatedBy" to actor,
-                                    "serverUpdatedAt" to FieldValue.serverTimestamp()
-                                )
-                                batch.set(cRef.collection("paint_batches").document(docId), payload, SetOptions.merge())
-                            }
-                            batch.commit().await()
-                            committed += chunk.size
-                        }
-                        committed
-                    }
-                }
-
-                // 9. Stock Moves (Batched - excluding tombstoned & orphan moves)
                 val validProductIds = products.map { it.id }.toSet()
                 val validWarehouseIds = warehouses.map { it.id }.toSet()
                 val stockMoves = dao.getStockMovesDirect().filterNot { sm ->
@@ -3104,157 +2271,1168 @@ class CloudErpSyncRepository(
                         (validProductIds.isNotEmpty() && sm.productId !in validProductIds) ||
                         (validWarehouseIds.isNotEmpty() && sm.warehouseId !in validWarehouseIds)
                 }
-                if (stockMoves.isNotEmpty()) {
-                    runSyncStep("مزامنة حركات المخزون", "stock_moves", critical = false) {
-                        var committed = 0
-                        stockMoves.chunked(300).forEach { chunk ->
-                            val batch = firestore.batch()
-                            chunk.forEach { sm ->
-                                val docId = "SM-${sm.id}"
-                                batch.set(
-                                    cRef.collection("stock_moves").document(docId),
-                                    mapOf(
-                                        "id" to sm.id,
-                                        "warehouseId" to sm.warehouseId,
-                                        "productId" to sm.productId,
-                                        "quantity" to sm.quantity.coerceAtLeast(0.0),
-                                        "kind" to sm.kind.ifBlank { "IN" }.take(40),
-                                        "invoiceId" to (sm.invoiceId ?: 0L),
-                                        "note" to sm.note,
-                                        "createdBy" to sm.createdBy,
-                                        "createdAt" to sm.createdAt,
-                                        "serverUpdatedBy" to actor,
-                                        "serverUpdatedAt" to FieldValue.serverTimestamp()
-                                    ),
-                                    SetOptions.merge()
-                                )
-                            }
-                            batch.commit().await()
-                            committed += chunk.size
-                        }
-                        committed
-                    }
-                }
-
-                // 10. Halfa & Egypt Invoices
                 val halfaInvoices = dao.getHalfaInvoicesDirect().filterNot { hi ->
                     DeletedRecordsRegistry.isPreEpoch(hi.createdAt) ||
                         DeletedRecordsRegistry.isDeleted("halfa_invoices", hi.id) ||
                         DeletedRecordsRegistry.isDeleted("halfa_invoices", "HINV-${hi.id}") ||
                         (hi.invoiceNo.isNotBlank() && DeletedRecordsRegistry.isDeleted("halfa_invoices", hi.invoiceNo))
                 }
-                if (halfaInvoices.isNotEmpty()) {
-                    runSyncStep("مزامنة فواتير حلفا ومصر", "halfa_invoices", critical = false) {
-                        var committed = 0
-                        halfaInvoices.chunked(300).forEach { chunk ->
-                            val batch = firestore.batch()
-                            chunk.forEach { hi ->
-                                val docId = "HINV-${hi.id}"
-                                batch.set(
-                                    cRef.collection("halfa_invoices").document(docId),
-                                    mapOf(
-                                        "id" to hi.id,
-                                        "invoiceNo" to hi.invoiceNo,
-                                        "invoiceDate" to hi.invoiceDate,
-                                        "cashbox" to hi.cashbox,
-                                        "currency" to hi.currency,
-                                        "warehouseId" to hi.warehouseId,
-                                        "productId" to hi.productId,
-                                        "productName" to hi.productName,
-                                        "quantity" to hi.quantity,
-                                        "unitPrice" to hi.unitPrice,
-                                        "total" to hi.total,
-                                        "factoryMoveId" to (hi.factoryMoveId ?: 0L),
-                                        "note" to hi.note,
-                                        "status" to hi.status,
-                                        "createdBy" to hi.createdBy,
-                                        "createdAt" to hi.createdAt,
+
+                // Pre-fetch all remote diff maps concurrently in 1 network round-trip
+                val (
+                    existingCloudUserIds,
+                    existingInvoicesMap,
+                    existingPayDocs,
+                    existingMovDocs,
+                    existingTrfDocs,
+                    existingProdIds,
+                    existingWhIds
+                ) = coroutineScope {
+                    val userIdsDef = async {
+                        if (isCloudAdmin || isCloudManager) {
+                            runCatching { cRef.collection("user_accounts").get().await().documents.map { it.id }.toSet() }.getOrDefault(emptySet())
+                        } else emptySet()
+                    }
+                    val invDef = async {
+                        if (invoices.isNotEmpty()) {
+                            runCatching { cRef.collection("invoices").get().await().documents.associateBy { it.id } }.getOrDefault(emptyMap())
+                        } else emptyMap()
+                    }
+                    val payDef = async {
+                        if (allPayments.isNotEmpty()) {
+                            runCatching { cRef.collection("invoice_payments").get().await().documents.associateBy { it.id } }.getOrDefault(emptyMap())
+                        } else emptyMap()
+                    }
+                    val movDef = async {
+                        if (canPushTreasury && movements.isNotEmpty()) {
+                            runCatching { cRef.collection("movements").get().await().documents.associateBy { it.id } }.getOrDefault(emptyMap())
+                        } else emptyMap()
+                    }
+                    val trfDef = async {
+                        if (canPushTreasury && transfers.isNotEmpty()) {
+                            runCatching { cRef.collection("transfers").get().await().documents.associateBy { it.id } }.getOrDefault(emptyMap())
+                        } else emptyMap()
+                    }
+                    val prodDef = async {
+                        if (!canManageMasterCatalogs && products.isNotEmpty()) {
+                            runCatching { cRef.collection("products").get().await().documents.map { it.id }.toSet() }.getOrDefault(emptySet())
+                        } else emptySet()
+                    }
+                    val whDef = async {
+                        if (!canManageMasterCatalogs && warehouses.isNotEmpty()) {
+                            runCatching { cRef.collection("warehouses").get().await().documents.map { it.id }.toSet() }.getOrDefault(emptySet())
+                        } else emptySet()
+                    }
+                    listOf(userIdsDef, invDef, payDef, movDef, trfDef, prodDef, whDef).awaitAll()
+                }.let { res ->
+                    @Suppress("UNCHECKED_CAST")
+                    SyncPrefetchMaps(
+                        userIds = res[0] as Set<String>,
+                        invoicesMap = res[1] as Map<String, com.google.firebase.firestore.DocumentSnapshot>,
+                        payDocs = res[2] as Map<String, com.google.firebase.firestore.DocumentSnapshot>,
+                        movDocs = res[3] as Map<String, com.google.firebase.firestore.DocumentSnapshot>,
+                        trfDocs = res[4] as Map<String, com.google.firebase.firestore.DocumentSnapshot>,
+                        prodIds = res[5] as Set<String>,
+                        whIds = res[6] as Set<String>
+                    )
+                }
+
+                // Execute all independent collection upload steps concurrently
+                coroutineScope {
+                    val syncJobs = mutableListOf<kotlinx.coroutines.Deferred<Unit>>()
+
+                    // 0a. Sync tombstones for deleted users
+                    if (isCloudAdmin || isCloudManager) {
+                        syncJobs += async {
+                            runSyncStep("مزامنة شواهد حذف الحسابات", "deleted_users", critical = false) {
+                                val tombstones = DeletedAccountsRegistry.getAllTombstoneRecords().filterNot { t ->
+                                    val tCode = (t["userCode"] as? String).orEmpty()
+                                    val tUname = (t["username"] as? String).orEmpty()
+                                    !isCloudAdmin && (tCode.equals("USR-ADMIN", ignoreCase = true) || tUname.equals("admin", ignoreCase = true))
+                                }
+                                var committed = 0
+                                tombstones.chunked(300).forEach { chunk ->
+                                    val batch = firestore.batch()
+                                    var chunkWrites = 0
+                                    for (t in chunk) {
+                                        val tCode = t["userCode"] as? String ?: ""
+                                        val tUname = t["username"] as? String ?: ""
+                                        val tDocId = safeId(tCode.ifBlank { tUname }, "DEL")
+                                        if (tDocId.isNotBlank()) {
+                                            batch.set(cRef.collection("deleted_users").document(tDocId), t, SetOptions.merge())
+                                            chunkWrites++
+                                        }
+                                    }
+                                    if (chunkWrites > 0) {
+                                        batch.commit().await()
+                                        committed += chunkWrites
+                                    }
+                                }
+                                committed
+                            }
+                        }
+
+                        // 0b-push. Deleted records tombstones
+                        syncJobs += async {
+                            runSyncStep("مزامنة شواهد السجلات المحذوفة", "deleted_records", critical = false) {
+                                val localTombs = DeletedRecordsRegistry.getAllTombstoneRecords().filter { t ->
+                                    val col = (t["collection"] as? String).orEmpty()
+                                    val docIdVal = (t["docId"] as? String).orEmpty()
+                                    val entIdVal = (t["entityId"] as? String).orEmpty()
+                                    col.isNotBlank() && (docIdVal.isNotBlank() || entIdVal.isNotBlank())
+                                }
+                                var committed = 0
+                                localTombs.chunked(300).forEach { chunk ->
+                                    val tBatch = firestore.batch()
+                                    var chunkWrites = 0
+                                    chunk.forEach { t ->
+                                        val tDocId = safeId("${t["collection"]}_${t["docId"]}", "${t["docId"]}")
+                                        if (tDocId.isNotBlank()) {
+                                            tBatch.set(cRef.collection("deleted_records").document(tDocId), t, SetOptions.merge())
+                                            chunkWrites++
+                                        }
+                                    }
+                                    if (chunkWrites > 0) {
+                                        tBatch.commit().await()
+                                        committed += chunkWrites
+                                    }
+                                }
+                                committed
+                            }
+                        }
+                    }
+
+                    // 0c. User Accounts & Employee Permissions + batched email_directory
+                    syncJobs += async {
+                        runSyncStep("مزامنة حسابات المستخدمين والصلاحيات", "user_accounts", critical = false) {
+                            val usersToSync = (if (isCloudAdmin || isCloudManager) {
+                                users
+                            } else {
+                                users.filter {
+                                    (activeLocalAccount != null && it.id == activeLocalAccount.id) ||
+                                        it.id == activeUserId ||
+                                        (activeUserId == null && it.isCurrentSession)
+                                }
+                            }).filterNot { DeletedAccountsRegistry.isDeleted(it.userCode, it.username, it.phoneOrEmail) }
+
+                            var committed = 0
+                            usersToSync.chunked(300).forEach { chunk ->
+                                val batch = firestore.batch()
+                                var chunkWrites = 0
+                                for (u in chunk) {
+                                    val docId = safeId(u.userCode, "USR-${u.id}")
+                                    val isSelfUser = activeLocalAccount != null && (
+                                        u.id == activeLocalAccount.id ||
+                                            u.userCode.equals(activeLocalAccount.userCode, ignoreCase = true)
+                                        )
+                                    val targetIsPrivileged = u.isSuperAdminAccount() ||
+                                        u.isSystemManager() ||
+                                        EnterpriseRbacManager.isPrivilegedRole(u.role) ||
+                                        docId.equals("USR-ADMIN", ignoreCase = true) ||
+                                        u.username.equals("admin", ignoreCase = true)
+
+                                    if (isCloudAdmin || (isCloudManager && !isSelfUser && !targetIsPrivileged)) {
+                                        val data = mapOf(
+                                            "id" to u.id,
+                                            "userCode" to docId,
+                                            "fullName" to u.fullName.ifBlank { docId },
+                                            "username" to u.username.trim().ifBlank { docId }.take(120),
+                                            "phoneOrEmail" to u.phoneOrEmail,
+                                            "pinOrPassword" to u.pinOrPassword,
+                                            "role" to u.role,
+                                            "branch" to u.branch.ifBlank { "الخرطوم" },
+                                            "permissions" to u.permissions,
+                                            "serverSyncToken" to u.serverSyncToken,
+                                            "remoteServerId" to u.remoteServerId,
+                                            "syncStatus" to u.syncStatus,
+                                            "serverEndpoint" to u.serverEndpoint,
+                                            "active" to (if (isSelfUser) true else u.active),
+                                            "createdAt" to u.createdAt,
+                                            "serverUpdatedBy" to actor,
+                                            "serverUpdatedAt" to FieldValue.serverTimestamp()
+                                        )
+                                        batch.set(cRef.collection("user_accounts").document(docId), data, SetOptions.merge())
+                                        chunkWrites++
+                                    } else if (isSelfUser) {
+                                        val selfExistsOnServer = if (isCloudAdmin || isCloudManager) {
+                                            docId in existingCloudUserIds
+                                        } else {
+                                            runCatching {
+                                                cRef.collection("user_accounts").document(docId).get().await().exists()
+                                            }.getOrDefault(false)
+                                        }
+                                        if (selfExistsOnServer) {
+                                            val selfData = mapOf(
+                                                "fullName" to u.fullName.ifBlank { docId },
+                                                "phoneOrEmail" to u.phoneOrEmail,
+                                                "pinOrPassword" to u.pinOrPassword,
+                                                "serverSyncToken" to u.serverSyncToken,
+                                                "deviceId" to deviceId,
+                                                "updatedAt" to System.currentTimeMillis(),
+                                                "serverUpdatedAt" to FieldValue.serverTimestamp()
+                                            )
+                                            batch.set(cRef.collection("user_accounts").document(docId), selfData, SetOptions.merge())
+                                            chunkWrites++
+                                        }
+                                    }
+                                }
+                                if (chunkWrites > 0) {
+                                    batch.commit().await()
+                                    committed += chunkWrites
+                                }
+                            }
+
+                            // Best-effort batched sync of email_directory entries
+                            if (isCloudAdmin || isCloudManager) {
+                                val emailEntries = usersToSync.mapNotNull { u ->
+                                    val email = u.phoneOrEmail.trim().lowercase()
+                                    if (!email.contains("@")) return@mapNotNull null
+                                    val isPriv = u.isSuperAdminAccount() || u.isSystemManager() || EnterpriseRbacManager.isPrivilegedRole(u.role)
+                                    if (!isCloudAdmin && isPriv) return@mapNotNull null
+                                    val emailKey = buildEmailDirectoryKey(email)
+                                    emailKey to mapOf(
+                                        "email" to email,
+                                        "userCode" to safeId(u.userCode, "USR-${u.id}"),
+                                        "username" to u.username,
+                                        "roleKey" to resolveCanonicalRbacTier(u),
+                                        "branch" to u.branch.ifBlank { "الخرطوم" },
+                                        "permissions" to u.permissions.ifBlank { "صلاحية العرض" },
+                                        "active" to u.active,
+                                        "updatedAt" to System.currentTimeMillis(),
+                                        "serverUpdatedAt" to FieldValue.serverTimestamp()
+                                    )
+                                }
+                                emailEntries.chunked(300).forEach { chunk ->
+                                    runCatching {
+                                        val dirBatch = firestore.batch()
+                                        chunk.forEach { (emailKey, payload) ->
+                                            dirBatch.set(cRef.collection("email_directory").document(emailKey), payload, SetOptions.merge())
+                                        }
+                                        dirBatch.commit().await()
+                                    }
+                                }
+                            }
+                            committed
+                        }
+                    }
+
+                    // 1. Invoices & Items & Payments (Batched)
+                    syncJobs += async {
+                        runSyncStep("مزامنة فواتير المبيعات", "invoices", critical = true) {
+                            var committed = 0
+                            invoices.chunked(200).forEach { chunk ->
+                                val batch = firestore.batch()
+                                var chunkWrites = 0
+                                for (inv in chunk) {
+                                    val invItems = allItems.filter { it.invoiceId == inv.id }.map { item ->
+                                        mapOf(
+                                            "id" to item.id,
+                                            "description" to item.description,
+                                            "quantity" to item.quantity,
+                                            "unitPrice" to item.unitPrice,
+                                            "lineTotal" to item.lineTotal,
+                                            "productId" to (item.productId ?: 0L),
+                                            "warehouseId" to (item.warehouseId ?: 0L)
+                                        )
+                                    }
+                                    val invPaymentsAll = allPayments.filter { it.invoiceId == inv.id }
+                                    val activeInvPayments = invPaymentsAll.filter {
+                                        !com.example.util.TreasuryBalanceNormalizer.isCancelledOrReversedStatus(it.status)
+                                    }
+                                    val paidSum = activeInvPayments.sumOf { it.amount }.coerceAtLeast(0.0)
+                                    val invPayments = invPaymentsAll.map { p ->
+                                        mapOf(
+                                            "id" to p.id,
+                                            "payDate" to p.payDate,
+                                            "cashbox" to p.cashbox,
+                                            "amount" to p.amount,
+                                            "note" to p.note,
+                                            "status" to p.status,
+                                            "createdBy" to p.createdBy
+                                        )
+                                    }
+
+                                    val docId = safeId(inv.invoiceNo, "INV-${inv.id}")
+                                    val existingDoc = existingInvoicesMap[docId]
+                                    if (existingDoc != null) {
+                                        val remoteStatus = existingDoc.getString("status").orEmpty()
+                                        if (com.example.util.TreasuryBalanceNormalizer.isCancelledOrReversedStatus(remoteStatus)) {
+                                            continue
+                                        }
+                                        val remotePaid = existingDoc.getDouble("paidAmount") ?: 0.0
+                                        val remoteCancel = existingDoc.getString("cancelReason").orEmpty()
+                                        if (kotlin.math.abs(remotePaid - paidSum) < 0.01 &&
+                                            remoteStatus == inv.status &&
+                                            remoteCancel == (inv.cancelReason ?: "")
+                                        ) {
+                                            continue
+                                        }
+                                        val summaryPatch = mapOf(
+                                            "paidAmount" to paidSum,
+                                            "status" to inv.status,
+                                            "payments" to invPayments,
+                                            "cancelReason" to (inv.cancelReason ?: ""),
+                                            "updatedAt" to System.currentTimeMillis(),
+                                            "serverUpdatedBy" to actor,
+                                            "serverUpdatedAt" to FieldValue.serverTimestamp()
+                                        )
+                                        batch.set(cRef.collection("invoices").document(docId), summaryPatch, SetOptions.merge())
+                                        chunkWrites++
+                                        continue
+                                    }
+
+                                    val cleanCustomer = inv.customerName.trim().ifBlank { "عميل نقدي" }.take(200)
+                                    val cleanCurrency = inv.currency.trim().uppercase().let { if (it in VALID_CURRENCIES) it else "SDG" }
+                                    val data = mapOf(
+                                        "id" to inv.id,
+                                        "invoiceNo" to inv.invoiceNo,
+                                        "customerId" to inv.customerId,
+                                        "customerName" to cleanCustomer,
+                                        "invoiceDate" to inv.invoiceDate,
+                                        "currency" to cleanCurrency,
+                                        "subtotal" to inv.subtotal.coerceAtLeast(0.0),
+                                        "discount" to inv.discount.coerceAtLeast(0.0),
+                                        "total" to inv.total.coerceAtLeast(0.0),
+                                        "paidAmount" to paidSum,
+                                        "notes" to inv.notes,
+                                        "status" to inv.status,
+                                        "cancelReason" to (inv.cancelReason ?: ""),
+                                        "createdBy" to inv.createdBy,
+                                        "createdAt" to inv.createdAt,
                                         "serverUpdatedBy" to actor,
                                         "serverUpdatedAt" to FieldValue.serverTimestamp()
-                                    ),
+                                    )
+                                    val invValidation = validateTransactionCommitPayload("invoices", docId, data)
+                                    if (!invValidation.valid) {
+                                        recordTamperAttempt("SYNC_INVOICES_VALIDATION", "erp_clusters/$cleanCluster/invoices/$docId", invValidation.reason, actor)
+                                        logValidationViolationToAudit(cleanCluster, actor, "TAMPER_ATTEMPT_BLOCKED", "تم حظر مزامنة فاتورة تالفة/مشبوهة [$docId]: ${invValidation.reason}")
+                                        continue
+                                    }
+                                    batch.set(cRef.collection("invoices").document(docId), data + mapOf("items" to invItems, "payments" to invPayments), SetOptions.merge())
+                                    chunkWrites++
+                                }
+                                if (chunkWrites > 0) {
+                                    batch.commit().await()
+                                    committed += chunkWrites
+                                }
+                            }
+                            committed
+                        }
+                    }
+
+                    // 1b. Standalone invoice_payments
+                    if (allPayments.isNotEmpty()) {
+                        syncJobs += async {
+                            runSyncStep("مزامنة سجل دفعات الفواتير", "invoice_payments", critical = false) {
+                                var payCommitted = 0
+                                allPayments.chunked(200).forEach { payChunk ->
+                                    val payBatch = firestore.batch()
+                                    var writes = 0
+                                    for (p in payChunk) {
+                                        val pDocId = safeId("PAY-${p.id}", "PAY-${p.id}")
+                                        val serverPay = existingPayDocs[pDocId]
+                                        if (serverPay == null) {
+                                            payBatch.set(
+                                                cRef.collection("invoice_payments").document(pDocId),
+                                                mapOf(
+                                                    "id" to p.id,
+                                                    "invoiceId" to p.invoiceId,
+                                                    "payDate" to p.payDate,
+                                                    "cashbox" to p.cashbox,
+                                                    "amount" to p.amount,
+                                                    "note" to p.note,
+                                                    "status" to p.status,
+                                                    "createdBy" to p.createdBy,
+                                                    "createdAt" to System.currentTimeMillis(),
+                                                    "serverUpdatedBy" to actor,
+                                                    "serverUpdatedAt" to FieldValue.serverTimestamp()
+                                                ),
+                                                SetOptions.merge()
+                                            )
+                                            writes++
+                                        } else {
+                                            val srvStatus = serverPay.getString("status").orEmpty()
+                                            if (com.example.util.TreasuryBalanceNormalizer.isCancelledOrReversedStatus(p.status) &&
+                                                !com.example.util.TreasuryBalanceNormalizer.isCancelledOrReversedStatus(srvStatus)
+                                            ) {
+                                                payBatch.set(
+                                                    cRef.collection("invoice_payments").document(pDocId),
+                                                    mapOf(
+                                                        "status" to "reversed",
+                                                        "reversalReason" to (p.reversalReason ?: "عكس دفعة فاتورة"),
+                                                        "reversedAt" to System.currentTimeMillis(),
+                                                        "updatedAt" to System.currentTimeMillis(),
+                                                        "serverUpdatedBy" to actor,
+                                                        "serverUpdatedAt" to FieldValue.serverTimestamp()
+                                                    ),
+                                                    SetOptions.merge()
+                                                )
+                                                writes++
+                                            }
+                                        }
+                                    }
+                                    if (writes > 0) {
+                                        payBatch.commit().await()
+                                        payCommitted += writes
+                                    }
+                                }
+                                payCommitted
+                            }
+                        }
+                    }
+
+                    // 2. Financial Movements (Batched + bulk Room mark-SYNCED ONLY after batch commit)
+                    if (canPushTreasury) {
+                        syncJobs += async {
+                            RoomTransactionLogger.log(
+                                operation = "SYNC_MOVEMENTS_DISPATCH",
+                                stage = TransactionStage.SYNC_DISPATCH,
+                                status = TraceStatus.IN_PROGRESS,
+                                entityType = "movements",
+                                details = "إرسال ${movements.size} حركة مالية إلى السحابة"
+                            )
+                            runSyncStep("مزامنة الحركات المالية والخزن", "movements", critical = true) {
+                                var committed = 0
+                                try {
+                                    val movementsToMarkSynced = mutableListOf<MovementEntity>()
+                                    movements.chunked(300).forEach { chunk ->
+                                        val batch = firestore.batch()
+                                        val chunkPendingSyncUpdates = mutableListOf<MovementEntity>()
+                                        var chunkWrites = 0
+                                        for (m in chunk) {
+                                            val fallbackDocId = if (m.syncUuid.isNotBlank()) "MOV-${m.syncUuid}" else "MOV-${m.id}"
+                                            val docId = safeId(m.cloudDocId.trim().ifBlank { fallbackDocId }, fallbackDocId)
+                                            val existingServer = existingMovDocs[docId]
+                                            if (existingServer != null) {
+                                                val srvStatus = existingServer.getString("status").orEmpty()
+                                                if (com.example.util.TreasuryBalanceNormalizer.isCancelledOrReversedStatus(m.status) &&
+                                                    !com.example.util.TreasuryBalanceNormalizer.isCancelledOrReversedStatus(srvStatus)
+                                                ) {
+                                                    val nowRev = System.currentTimeMillis()
+                                                    batch.set(
+                                                        cRef.collection("movements").document(docId),
+                                                        mapOf(
+                                                            "status" to "reversed",
+                                                            "reversedByRef" to m.reversedByRef.ifBlank { "REV-${m.reference.ifBlank { docId }}" },
+                                                            "reversalReason" to m.reversalReason.ifBlank { "قيد عكسي معتمد" },
+                                                            "reversedAt" to (m.updatedAt.takeIf { it > 0L } ?: nowRev),
+                                                            "updatedAt" to nowRev,
+                                                            "serverUpdatedBy" to actor,
+                                                            "serverUpdatedAt" to FieldValue.serverTimestamp()
+                                                        ),
+                                                        SetOptions.merge()
+                                                    )
+                                                    chunkWrites++
+                                                } else if (m.syncStatus != "SYNCED") {
+                                                    movementsToMarkSynced.add(m.copy(cloudDocId = docId, syncStatus = "SYNCED"))
+                                                }
+                                                continue
+                                            }
+
+                                            val cleanCashbox = m.cashbox.trim().ifBlank { "خزنة السودان" }.take(120)
+                                            val cleanCurrency = com.example.util.TreasuryBalanceNormalizer.resolveCanonicalCurrency(m.currency, cleanCashbox)
+                                            val cleanDirection = com.example.util.TreasuryBalanceNormalizer.canonicalDirection(m.direction)
+                                            val cleanAmount = kotlin.math.abs(m.amount)
+                                            val data = mutableMapOf<String, Any>(
+                                                "id" to m.id,
+                                                "txDate" to m.txDate,
+                                                "cashbox" to cleanCashbox,
+                                                "currency" to cleanCurrency,
+                                                "direction" to cleanDirection,
+                                                "amount" to cleanAmount,
+                                                "description" to m.description,
+                                                "reference" to m.reference,
+                                                "status" to m.status.ifBlank { "active" },
+                                                "reversedByRef" to m.reversedByRef,
+                                                "reversalReason" to m.reversalReason,
+                                                "createdBy" to m.createdBy,
+                                                "createdAt" to m.createdAt,
+                                                "cloudDocId" to docId,
+                                                "serverUpdatedBy" to actor,
+                                                "serverUpdatedAt" to FieldValue.serverTimestamp()
+                                            )
+                                            if (m.syncUuid.isNotBlank()) data["syncUuid"] = m.syncUuid
+                                            if (m.updatedAt > 0L) data["updatedAt"] = m.updatedAt
+                                            val movValidation = validateTransactionCommitPayload("movements", docId, data)
+                                            if (!movValidation.valid) {
+                                                recordTamperAttempt("SYNC_MOVEMENTS_VALIDATION", "erp_clusters/$cleanCluster/movements/$docId", movValidation.reason, actor)
+                                                logValidationViolationToAudit(cleanCluster, actor, "TAMPER_ATTEMPT_BLOCKED", "تم حظر مزامنة حركة مالية تالفة [$docId]: ${movValidation.reason}")
+                                                continue
+                                            }
+                                            batch.set(cRef.collection("movements").document(docId), data, SetOptions.merge())
+                                            chunkPendingSyncUpdates.add(m.copy(cloudDocId = docId, syncStatus = "SYNCED"))
+                                            chunkWrites++
+                                        }
+                                        if (chunkWrites > 0) {
+                                            batch.commit().await()
+                                            committed += chunkWrites
+                                            movementsToMarkSynced.addAll(chunkPendingSyncUpdates)
+                                        }
+                                    }
+                                    if (movementsToMarkSynced.isNotEmpty()) {
+                                        dao.upsertMovements(movementsToMarkSynced)
+                                    }
+                                    RoomTransactionLogger.log(
+                                        operation = "SYNC_MOVEMENTS_ACK",
+                                        stage = TransactionStage.SYNC_ACKNOWLEDGED,
+                                        status = TraceStatus.SUCCESS,
+                                        entityType = "movements",
+                                        details = "تم تأكيد مزامنة $committed حركة مالية بنجاح على السيرفر"
+                                    )
+                                } catch (e: Exception) {
+                                    RoomTransactionLogger.recordSyncBreakage(
+                                        operation = "SYNC_MOVEMENTS_TO_CLOUD",
+                                        entityType = "movements",
+                                        recordId = "BATCH",
+                                        reason = "فشل إرسال الحركات المالية إلى السيرفر: ${e.message}",
+                                        cause = e
+                                    )
+                                    throw e
+                                }
+                                committed
+                            }
+                        }
+
+                        // 3. Transfers (Batched + bulk Room mark-SYNCED ONLY after batch commit)
+                        syncJobs += async {
+                            runSyncStep("مزامنة تحويلات الخزن", "transfers", critical = true) {
+                                var committed = 0
+                                val transfersToMarkSynced = mutableListOf<TransferEntity>()
+                                transfers.chunked(300).forEach { chunk ->
+                                    val batch = firestore.batch()
+                                    val chunkPendingSyncUpdates = mutableListOf<TransferEntity>()
+                                    var chunkWrites = 0
+                                    for (t in chunk) {
+                                        val docId = safeId("TRF-${t.id}-${t.reference}", "TRF-${t.id}")
+                                        val existingTrf = existingTrfDocs[docId]
+                                        if (existingTrf != null) {
+                                            val srvStatus = existingTrf.getString("status").orEmpty()
+                                            if (com.example.util.TreasuryBalanceNormalizer.isCancelledOrReversedStatus(t.status) &&
+                                                !com.example.util.TreasuryBalanceNormalizer.isCancelledOrReversedStatus(srvStatus)
+                                            ) {
+                                                val nowRev = System.currentTimeMillis()
+                                                batch.set(
+                                                    cRef.collection("transfers").document(docId),
+                                                    mapOf(
+                                                        "status" to "reversed",
+                                                        "reversedByRef" to t.reversedByRef.ifBlank { "REV-${t.reference}" },
+                                                        "reversalReason" to t.reversalReason.ifBlank { "قيد عكسي معتمد" },
+                                                        "reversedAt" to nowRev,
+                                                        "updatedAt" to nowRev,
+                                                        "serverUpdatedBy" to actor,
+                                                        "serverUpdatedAt" to FieldValue.serverTimestamp()
+                                                    ),
+                                                    SetOptions.merge()
+                                                )
+                                                chunkWrites++
+                                            } else if (t.syncStatus != "SYNCED") {
+                                                transfersToMarkSynced.add(t.copy(syncStatus = "SYNCED"))
+                                            }
+                                            continue
+                                        }
+                                        val data = mapOf(
+                                            "id" to t.id,
+                                            "reference" to t.reference,
+                                            "txDate" to t.txDate,
+                                            "sourceCashbox" to t.sourceCashbox,
+                                            "destinationCashbox" to t.destinationCashbox,
+                                            "sourceCurrency" to t.sourceCurrency.trim().uppercase().let { if (it in VALID_CURRENCIES) it else "SDG" },
+                                            "destinationCurrency" to t.destinationCurrency.trim().uppercase().let { if (it in VALID_CURRENCIES) it else "EGP" },
+                                            "sourceAmount" to t.sourceAmount,
+                                            "rate" to t.rate,
+                                            "destinationAmount" to t.destinationAmount,
+                                            "description" to t.description,
+                                            "status" to t.status.ifBlank { "active" },
+                                            "createdBy" to t.createdBy,
+                                            "createdAt" to t.createdAt,
+                                            "serverUpdatedBy" to actor,
+                                            "serverUpdatedAt" to FieldValue.serverTimestamp()
+                                        )
+                                        val trfValidation = validateTransactionCommitPayload("transfers", docId, data)
+                                        if (!trfValidation.valid) {
+                                            recordTamperAttempt("SYNC_TRANSFERS_VALIDATION", "erp_clusters/$cleanCluster/transfers/$docId", trfValidation.reason, actor)
+                                            logValidationViolationToAudit(cleanCluster, actor, "TAMPER_ATTEMPT_BLOCKED", "تم حظر مزامنة تحويل خزينة تالف [$docId]: ${trfValidation.reason}")
+                                            continue
+                                        }
+                                        batch.set(cRef.collection("transfers").document(docId), data, SetOptions.merge())
+                                        chunkPendingSyncUpdates.add(t.copy(syncStatus = "SYNCED"))
+                                        chunkWrites++
+                                    }
+                                    if (chunkWrites > 0) {
+                                        batch.commit().await()
+                                        committed += chunkWrites
+                                        transfersToMarkSynced.addAll(chunkPendingSyncUpdates)
+                                    }
+                                }
+                                if (transfersToMarkSynced.isNotEmpty()) {
+                                    dao.upsertTransfers(transfersToMarkSynced)
+                                }
+                                committed
+                            }
+                        }
+                    }
+
+                    // 4. Customers
+                    syncJobs += async {
+                        runSyncStep("مزامنة بيانات العملاء", "customers", critical = true) {
+                            var committed = 0
+                            customers.chunked(300).forEach { chunk ->
+                                val batch = firestore.batch()
+                                chunk.forEach { c ->
+                                    val docId = "CUST-${c.id}"
+                                    val data = mapOf(
+                                        "id" to c.id,
+                                        "name" to c.name,
+                                        "phone" to c.phone,
+                                        "address" to c.address,
+                                        "notes" to c.notes,
+                                        "active" to c.active,
+                                        "serverUpdatedBy" to actor,
+                                        "serverUpdatedAt" to FieldValue.serverTimestamp()
+                                    )
+                                    batch.set(cRef.collection("customers").document(docId), data, SetOptions.merge())
+                                }
+                                batch.commit().await()
+                                committed += chunk.size
+                            }
+                            committed
+                        }
+                    }
+
+                    // 5. Products & Pricing
+                    syncJobs += async {
+                        runSyncStep("مزامنة المنتجات والأصناف", "products", critical = false) {
+                            var committed = 0
+                            products.chunked(300).forEach { chunk ->
+                                val batch = firestore.batch()
+                                var chunkWrites = 0
+                                chunk.forEach { p ->
+                                    val docId = "PROD-${p.id}"
+                                    if (canManageMasterCatalogs || docId !in existingProdIds) {
+                                        val data = mapOf(
+                                            "id" to p.id,
+                                            "sku" to p.sku,
+                                            "name" to p.name,
+                                            "category" to p.category,
+                                            "unit" to p.unit,
+                                            "purchasePrice" to p.purchasePrice,
+                                            "salePrice" to p.salePrice,
+                                            "salePriceEgp" to p.salePriceEgp,
+                                            "minimumStock" to p.minimumStock,
+                                            "paintColor" to p.paintColor,
+                                            "packageWeight" to p.packageWeight,
+                                            "active" to p.active,
+                                            "serverUpdatedBy" to actor,
+                                            "serverUpdatedAt" to FieldValue.serverTimestamp()
+                                        )
+                                        batch.set(cRef.collection("products").document(docId), data, SetOptions.merge())
+                                        chunkWrites++
+                                    }
+                                }
+                                if (chunkWrites > 0) {
+                                    batch.commit().await()
+                                    committed += chunkWrites
+                                }
+                            }
+                            committed
+                        }
+                    }
+
+                    // 5b. Poster Price List
+                    if (posterPrices.isNotEmpty()) {
+                        syncJobs += async {
+                            runSyncStep("مزامنة قائمة الأسعار", "poster_prices", critical = false) {
+                                var committed = 0
+                                posterPrices.chunked(300).forEach { chunk ->
+                                    val batch = firestore.batch()
+                                    chunk.forEach { pp ->
+                                        val isEgp = pp.currency.equals("EGP", ignoreCase = true) || pp.id.endsWith("_EGP")
+                                        val cleanPrice = if (isEgp && pp.priceEgp > 0L && pp.price == pp.priceEgp * 200L) pp.priceEgp else pp.price
+                                        val docId = safeId(pp.id, "${pp.weight}_${pp.kind}_${pp.currency}")
+                                        val data = mapOf(
+                                            "id" to pp.id,
+                                            "weight" to pp.weight,
+                                            "kind" to pp.kind,
+                                            "price" to cleanPrice,
+                                            "priceEgp" to if (isEgp) cleanPrice else 0L,
+                                            "currency" to if (isEgp) "EGP" else "SDG",
+                                            "serverUpdatedBy" to actor,
+                                            "serverUpdatedAt" to FieldValue.serverTimestamp()
+                                        )
+                                        batch.set(cRef.collection("poster_prices").document(docId), data, SetOptions.merge())
+                                    }
+                                    batch.commit().await()
+                                    committed += chunk.size
+                                }
+                                committed
+                            }
+                        }
+                    }
+
+                    // 5c. Registered Package Weights
+                    if (isCloudAdmin) {
+                        syncJobs += async {
+                            runSyncStep("مزامنة أوزان العبوات", "config", critical = false) {
+                                val appCtx = firestore.app.applicationContext
+                                val weightMgr = com.example.util.InventoryWeightManager.getInstance(appCtx)
+                                val payload = weightMgr.exportForCloudSync().toMutableMap()
+                                payload["updatedBy"] = actor
+                                payload["serverUpdatedAt"] = FieldValue.serverTimestamp()
+                                cRef.collection("config").document("inventory_weights").set(
+                                    payload,
                                     SetOptions.merge()
+                                ).await()
+                                1
+                            }
+                        }
+                    }
+
+                    // 6. Cashboxes
+                    if (cashboxes.isNotEmpty() && canManageMasterCatalogs) {
+                        syncJobs += async {
+                            runSyncStep("مزامنة تعريف الخزن", "cashboxes", critical = false) {
+                                val batch = firestore.batch()
+                                cashboxes.forEach { cb ->
+                                    val docId = DeletedRecordsRegistry.cashboxDocId(cb.name, cb.id)
+                                    batch.set(
+                                        cRef.collection("cashboxes").document(docId),
+                                        mapOf(
+                                            "id" to cb.id,
+                                            "name" to cb.name.trim(),
+                                            "docId" to docId,
+                                            "serverUpdatedAt" to FieldValue.serverTimestamp()
+                                        ),
+                                        SetOptions.merge()
+                                    )
+                                }
+                                batch.commit().await()
+                                cashboxes.size
+                            }
+                        }
+                    }
+
+                    // 6b. Warehouses
+                    if (warehouses.isNotEmpty()) {
+                        syncJobs += async {
+                            runSyncStep("مزامنة المخازن والفروع", "warehouses", critical = false) {
+                                val batch = firestore.batch()
+                                var writes = 0
+                                warehouses.forEach { wh ->
+                                    val docId = "WH-${wh.id}"
+                                    if (canManageMasterCatalogs || docId !in existingWhIds) {
+                                        val whClass = wh.resolveWarehouseClass()
+                                        batch.set(
+                                            cRef.collection("warehouses").document(docId),
+                                            mapOf(
+                                                "id" to wh.id,
+                                                "name" to wh.name.trim(),
+                                                "active" to wh.active,
+                                                "currency" to wh.currency,
+                                                "linkedCashbox" to wh.linkedCashbox,
+                                                "warehouseType" to wh.warehouseType,
+                                                "warehouseClass" to whClass.name,
+                                                "code" to wh.code.ifBlank { docId },
+                                                "branch" to wh.branch,
+                                                "allowDirectSales" to (whClass == WarehouseClass.SALES),
+                                                "allowProductionReceipt" to (whClass == WarehouseClass.FINISHED_GOODS),
+                                                "syncUuid" to wh.syncUuid.ifBlank { "WH-UUID-${wh.id}" },
+                                                "recordVersion" to wh.recordVersion,
+                                                "updatedAt" to wh.updatedAt,
+                                                "serverUpdatedBy" to actor,
+                                                "serverUpdatedAt" to FieldValue.serverTimestamp()
+                                            ),
+                                            SetOptions.merge()
+                                        )
+                                        writes++
+                                    }
+                                }
+                                if (writes > 0) batch.commit().await()
+                                writes
+                            }
+                        }
+                    }
+
+                    // 7. Factory Items & Raw Materials
+                    if (factoryItems.isNotEmpty()) {
+                        syncJobs += async {
+                            runSyncStep("مزامنة أصناف المصنع والمواد الخام", "factory_items", critical = false) {
+                                var committed = 0
+                                factoryItems.chunked(300).forEach { chunk ->
+                                    val batch = firestore.batch()
+                                    chunk.forEach { fi ->
+                                        val docId = "FI-${fi.id}"
+                                        batch.set(
+                                            cRef.collection("factory_items").document(docId),
+                                            mapOf(
+                                                "id" to fi.id,
+                                                "name" to fi.name,
+                                                "unit" to fi.unit,
+                                                "category" to fi.category,
+                                                "itemCode" to fi.itemCode.ifBlank { "RAW-${fi.id}" },
+                                                "unitCostEgp" to fi.unitCostEgp,
+                                                "supplierName" to fi.supplierName,
+                                                "lastPurchasePrice" to fi.lastPurchasePrice,
+                                                "lastPriceCurrency" to fi.lastPriceCurrency,
+                                                "lastPriceUpdatedAt" to fi.lastPriceUpdatedAt,
+                                                "density" to fi.density,
+                                                "solidsPercent" to fi.solidsPercent,
+                                                "minStock" to fi.minStock,
+                                                "maxStock" to fi.maxStock,
+                                                "batchTrackingRequired" to fi.batchTrackingRequired,
+                                                "syncUuid" to fi.syncUuid.ifBlank { "FI-UUID-${fi.id}" },
+                                                "recordVersion" to fi.recordVersion,
+                                                "linkedToEgypt" to true,
+                                                "defaultCurrency" to "EGP",
+                                                "serverUpdatedBy" to actor,
+                                                "serverUpdatedAt" to FieldValue.serverTimestamp()
+                                            ),
+                                            SetOptions.merge()
+                                        )
+                                    }
+                                    batch.commit().await()
+                                    committed += chunk.size
+                                }
+                                committed
+                            }
+                        }
+                    }
+
+                    // 8. Factory Movements
+                    if (factoryMoves.isNotEmpty()) {
+                        syncJobs += async {
+                            runSyncStep("مزامنة حركات المصنع", "factory_moves", critical = false) {
+                                var committed = 0
+                                factoryMoves.chunked(300).forEach { chunk ->
+                                    val batch = firestore.batch()
+                                    chunk.forEach { fm ->
+                                        val docId = "FM-${fm.id}"
+                                        batch.set(
+                                            cRef.collection("factory_moves").document(docId),
+                                            mapOf(
+                                                "id" to fm.id,
+                                                "moveDate" to fm.moveDate,
+                                                "kind" to fm.kind,
+                                                "itemId" to fm.itemId,
+                                                "itemName" to fm.itemName,
+                                                "qty" to fm.qty,
+                                                "machineId" to (fm.machineId ?: 0L),
+                                                "machineName" to (fm.machineName ?: ""),
+                                                "batch" to fm.batch,
+                                                "note" to fm.note,
+                                                "actor" to fm.actor,
+                                                "counterparty" to fm.counterparty,
+                                                "linked" to fm.linked,
+                                                "createdAt" to fm.createdAt,
+                                                "currency" to "EGP",
+                                                "serverUpdatedBy" to actor,
+                                                "serverUpdatedAt" to FieldValue.serverTimestamp()
+                                            ),
+                                            SetOptions.merge()
+                                        )
+                                    }
+                                    batch.commit().await()
+                                    committed += chunk.size
+                                }
+                                committed
+                            }
+                        }
+                    }
+
+                    // 8b. Chemical Formulations
+                    val canPushSecretLab = activeLocalAccount == null ||
+                        isCloudAdmin ||
+                        isCloudManager ||
+                        com.example.util.LabSecurityManager.canCreateOrEditFormulas(activeLocalAccount) ||
+                        com.example.util.LabSecurityManager.canApproveFormulas(activeLocalAccount)
+                    if (formulations.isNotEmpty() && canPushSecretLab) {
+                        syncJobs += async {
+                            runSyncStep("مزامنة تركيبات المختبر الكيميائي", "lab_formulations", critical = false) {
+                                var committed = 0
+                                formulations.chunked(250).forEach { chunk ->
+                                    val batch = firestore.batch()
+                                    chunk.forEach { form ->
+                                        val docId = safeId(form.formulaNo, "FORM-${form.id}")
+                                        val payload = mapOf(
+                                            "id" to form.id,
+                                            "syncUuid" to form.syncUuid,
+                                            "formulaNo" to form.formulaNo,
+                                            "productName" to form.productName,
+                                            "linkedProductId" to (form.linkedProductId ?: 0L),
+                                            "linkedProductSku" to form.linkedProductSku,
+                                            "category" to form.category,
+                                            "paintType" to form.paintType,
+                                            "baseKind" to form.baseKind,
+                                            "versionNumber" to form.versionNumber,
+                                            "approvalStatus" to form.approvalStatus,
+                                            "approvedBy" to form.approvedBy,
+                                            "approvedAt" to form.approvedAt,
+                                            "targetPvc" to form.targetPvc,
+                                            "calculatedPvc" to form.calculatedPvc,
+                                            "cpvcEstimated" to form.cpvcEstimated,
+                                            "totalSolidsWeight" to form.totalSolidsWeight,
+                                            "totalSolidsVolume" to form.totalSolidsVolume,
+                                            "totalBatchWeight" to form.totalBatchWeight,
+                                            "totalBatchVolume" to form.totalBatchVolume,
+                                            "calculatedDensity" to form.calculatedDensity,
+                                            "totalCost" to form.totalCost,
+                                            "costPerKg" to form.costPerKg,
+                                            "historicalTotalCost" to form.historicalTotalCost,
+                                            "historicalCostPerKg" to form.historicalCostPerKg,
+                                            "currency" to form.currency,
+                                            "changeReason" to form.changeReason,
+                                            "updatedBy" to form.updatedBy,
+                                            "updatedAt" to form.updatedAt,
+                                            "ingredientsJson" to form.ingredientsJson,
+                                            "confidentialCiphertext" to form.confidentialCiphertext,
+                                            "isConfidentialSealed" to form.isConfidentialSealed,
+                                            "technicalAnalysis" to form.technicalAnalysis,
+                                            "notes" to form.notes,
+                                            "approvedForProduction" to form.approvedForProduction,
+                                            "createdBy" to form.createdBy,
+                                            "createdAt" to form.createdAt,
+                                            "serverUpdatedBy" to actor,
+                                            "serverUpdatedAt" to FieldValue.serverTimestamp()
+                                        )
+                                        val summaryPayload = mapOf(
+                                            "id" to form.id,
+                                            "formulaNo" to form.formulaNo,
+                                            "productName" to form.productName,
+                                            "linkedProductId" to (form.linkedProductId ?: 0L),
+                                            "category" to form.category,
+                                            "paintType" to form.paintType,
+                                            "baseKind" to form.baseKind,
+                                            "versionNumber" to form.versionNumber,
+                                            "approvalStatus" to form.approvalStatus,
+                                            "calculatedPvc" to form.calculatedPvc,
+                                            "calculatedDensity" to form.calculatedDensity,
+                                            "costPerKg" to form.costPerKg,
+                                            "historicalCostPerKg" to form.historicalCostPerKg,
+                                            "currency" to form.currency,
+                                            "approvedForProduction" to form.approvedForProduction,
+                                            "serverUpdatedAt" to FieldValue.serverTimestamp()
+                                        )
+                                        batch.set(cRef.collection("lab_formulations").document(docId), payload, SetOptions.merge())
+                                        batch.set(cRef.collection("lab_formula_summaries").document(docId), summaryPayload, SetOptions.merge())
+                                    }
+                                    batch.commit().await()
+                                    committed += chunk.size
+                                }
+                                committed
+                            }
+                        }
+                    }
+
+                    // 8c. Daily Production Batches
+                    if (batches.isNotEmpty()) {
+                        syncJobs += async {
+                            runSyncStep("مزامنة تشغيلات الإنتاج", "paint_batches", critical = false) {
+                                var committed = 0
+                                batches.chunked(300).forEach { chunk ->
+                                    val batch = firestore.batch()
+                                    chunk.forEach { b ->
+                                        val docId = safeId(b.batchNumber, "BATCH-${b.id}")
+                                        val payload = mapOf(
+                                            "id" to b.id,
+                                            "batchNumber" to b.batchNumber,
+                                            "productionDate" to b.productionDate,
+                                            "formulaId" to (b.formulaId ?: 0L),
+                                            "formulaNo" to b.formulaNo,
+                                            "productName" to b.productName,
+                                            "paintType" to b.paintType,
+                                            "baseKind" to b.baseKind,
+                                            "targetPvc" to b.targetPvc,
+                                            "targetWeightKg" to b.targetWeightKg,
+                                            "actualWeightKg" to b.actualWeightKg,
+                                            "targetVolumeLiters" to b.targetVolumeLiters,
+                                            "cartonsCount" to b.cartonsCount,
+                                            "packageUnit" to b.packageUnit,
+                                            "machineId" to (b.machineId ?: 0L),
+                                            "machineName" to b.machineName,
+                                            "qualityStatus" to b.qualityStatus,
+                                            "measuredDensity" to b.measuredDensity,
+                                            "measuredViscosity" to b.measuredViscosity,
+                                            "scaledIngredientsJson" to b.scaledIngredientsJson,
+                                            "supervisorOrEngineer" to b.supervisorOrEngineer,
+                                            "shift" to b.shift,
+                                            "notes" to b.notes,
+                                            "syncStatus" to "SYNCED",
+                                            "createdAt" to b.createdAt,
+                                            "serverUpdatedBy" to actor,
+                                            "serverUpdatedAt" to FieldValue.serverTimestamp()
+                                        )
+                                        batch.set(cRef.collection("paint_batches").document(docId), payload, SetOptions.merge())
+                                    }
+                                    batch.commit().await()
+                                    committed += chunk.size
+                                }
+                                committed
+                            }
+                        }
+                    }
+
+                    // 9. Stock Moves
+                    if (stockMoves.isNotEmpty()) {
+                        syncJobs += async {
+                            runSyncStep("مزامنة حركات المخزون", "stock_moves", critical = false) {
+                                var committed = 0
+                                stockMoves.chunked(300).forEach { chunk ->
+                                    val batch = firestore.batch()
+                                    chunk.forEach { sm ->
+                                        val docId = "SM-${sm.id}"
+                                        batch.set(
+                                            cRef.collection("stock_moves").document(docId),
+                                            mapOf(
+                                                "id" to sm.id,
+                                                "warehouseId" to sm.warehouseId,
+                                                "productId" to sm.productId,
+                                                "quantity" to sm.quantity.coerceAtLeast(0.0),
+                                                "kind" to sm.kind.ifBlank { "IN" }.take(40),
+                                                "invoiceId" to (sm.invoiceId ?: 0L),
+                                                "note" to sm.note,
+                                                "createdBy" to sm.createdBy,
+                                                "createdAt" to sm.createdAt,
+                                                "serverUpdatedBy" to actor,
+                                                "serverUpdatedAt" to FieldValue.serverTimestamp()
+                                            ),
+                                            SetOptions.merge()
+                                        )
+                                    }
+                                    batch.commit().await()
+                                    committed += chunk.size
+                                }
+                                committed
+                            }
+                        }
+                    }
+
+                    // 10. Halfa & Egypt Invoices
+                    if (halfaInvoices.isNotEmpty()) {
+                        syncJobs += async {
+                            runSyncStep("مزامنة فواتير حلفا ومصر", "halfa_invoices", critical = false) {
+                                var committed = 0
+                                halfaInvoices.chunked(300).forEach { chunk ->
+                                    val batch = firestore.batch()
+                                    chunk.forEach { hi ->
+                                        val docId = "HINV-${hi.id}"
+                                        batch.set(
+                                            cRef.collection("halfa_invoices").document(docId),
+                                            mapOf(
+                                                "id" to hi.id,
+                                                "invoiceNo" to hi.invoiceNo,
+                                                "invoiceDate" to hi.invoiceDate,
+                                                "cashbox" to hi.cashbox,
+                                                "currency" to hi.currency,
+                                                "warehouseId" to hi.warehouseId,
+                                                "productId" to hi.productId,
+                                                "productName" to hi.productName,
+                                                "quantity" to hi.quantity,
+                                                "unitPrice" to hi.unitPrice,
+                                                "total" to hi.total,
+                                                "factoryMoveId" to (hi.factoryMoveId ?: 0L),
+                                                "note" to hi.note,
+                                                "status" to hi.status,
+                                                "createdBy" to hi.createdBy,
+                                                "createdAt" to hi.createdAt,
+                                                "serverUpdatedBy" to actor,
+                                                "serverUpdatedAt" to FieldValue.serverTimestamp()
+                                            ),
+                                            SetOptions.merge()
+                                        )
+                                    }
+                                    batch.commit().await()
+                                    committed += chunk.size
+                                }
+                                committed
+                            }
+                        }
+                    }
+
+                    // 10b. Phase 2 Unified Inventory Engine & Phase 3 Manufacturing
+                    val resolvedInvDao = invDao ?: runCatching {
+                        PmpDatabase.getDatabase(firestore.app.applicationContext).erpInventoryDao()
+                    }.getOrNull()
+                    if (resolvedInvDao != null) {
+                        syncJobs += async {
+                            runSyncStep("مزامنة المخزون الموحد والتصنيع", "inventory_movements", critical = false) {
+                                pushPhase2InventoryToCloud(
+                                    cRef = cRef,
+                                    invDao = resolvedInvDao,
+                                    actor = actor,
+                                    allowMasterUpdates = canManageMasterCatalogs,
+                                    allowInventoryReversal = isCloudAdmin || isCloudManager || isCloudAccountant
                                 )
                             }
-                            batch.commit().await()
-                            committed += chunk.size
                         }
-                        committed
                     }
-                }
 
-                // 10b. Phase 2 Unified Inventory Engine & Phase 3 Manufacturing
-                val resolvedInvDao = invDao ?: runCatching {
-                    PmpDatabase.getDatabase(firestore.app.applicationContext).erpInventoryDao()
-                }.getOrNull()
-                if (resolvedInvDao != null) {
-                    runSyncStep("مزامنة المخزون الموحد والتصنيع", "inventory_movements", critical = false) {
-                        pushPhase2InventoryToCloud(
-                            cRef = cRef,
-                            invDao = resolvedInvDao,
-                            actor = actor,
-                            allowMasterUpdates = canManageMasterCatalogs,
-                            allowInventoryReversal = isCloudAdmin || isCloudManager || isCloudAccountant
-                        )
+                    // 10c. Phase 4 Double-Entry General Ledger Sync
+                    val resolvedAccDao = accDaoOrNull()
+                    if (resolvedAccDao != null && (isCloudAdmin || isCloudManager || isCloudAccountant || isCloudDeputy)) {
+                        syncJobs += async {
+                            runSyncStep("مزامنة القيود والمحاسبة العامة", "journal_entries", critical = false) {
+                                pushPhase4AccountingToCloud(
+                                    cRef = cRef,
+                                    accDao = resolvedAccDao,
+                                    actor = actor,
+                                    allowChartWrite = isCloudAdmin || isCloudManager || isCloudAccountant,
+                                    allowEntryReversal = isCloudAdmin || isCloudAccountant
+                                )
+                            }
+                        }
                     }
-                }
 
-                // 10c. Phase 4 Double-Entry General Ledger Sync (Accountant/Manager/Admin)
-                val resolvedAccDao = accDaoOrNull()
-                if (resolvedAccDao != null && (isCloudAdmin || isCloudManager || isCloudAccountant || isCloudDeputy)) {
-                    runSyncStep("مزامنة القيود والمحاسبة العامة", "journal_entries", critical = false) {
-                        pushPhase4AccountingToCloud(
-                            cRef = cRef,
-                            accDao = resolvedAccDao,
-                            actor = actor,
-                            allowChartWrite = isCloudAdmin || isCloudManager || isCloudAccountant,
-                            allowEntryReversal = isCloudAdmin || isCloudAccountant
-                        )
+                    // 10d. Factory Operations, Role Checklists, Seqaofa, In-Transit & Rewards
+                    val resolvedOpsDao = opsDaoOrNull()
+                    if (resolvedOpsDao != null) {
+                        syncJobs += async {
+                            runSyncStep("مزامنة التشغيل اليومي والورديات والسقوفة والمكافآت", "shift_production_logs", critical = false) {
+                                pushFactoryOperationsToCloud(cRef, resolvedOpsDao, actor)
+                            }
+                        }
                     }
-                }
 
-                // 10d. Factory Operations, Role Checklists, Seqaofa, In-Transit & Rewards
-                val resolvedOpsDao = opsDaoOrNull()
-                if (resolvedOpsDao != null) {
-                    runSyncStep("مزامنة التشغيل اليومي والورديات والسقوفة والمكافآت", "shift_production_logs", critical = false) {
-                        pushFactoryOperationsToCloud(cRef, resolvedOpsDao, actor)
+                    // 11. Cluster Server Info Metadata
+                    syncJobs += async {
+                        runCatching {
+                            cRef.collection("server_status").document("cluster_meta").set(
+                                mapOf(
+                                    "clusterCode" to cleanCluster,
+                                    "serverPlatform" to "Google Cloud Firestore Enterprise",
+                                    "projectId" to (firestore.app.options.projectId ?: "gen-lang-client-0220128746"),
+                                    "databaseId" to databaseId,
+                                    "status" to "ONLINE_ACTIVE",
+                                    "supportedClients" to listOf("Android", "Windows_Desktop", "Web_Portal"),
+                                    "egyptBranchLinked" to true,
+                                    "primaryGoodsCurrency" to "EGP",
+                                    "rawMaterialsSource" to "Egypt_Cairo_Hub",
+                                    "networkSyncAccuracy" to "100% Exact Cross-Node Sync",
+                                    "networkNodes" to listOf("SUDAN_FACTORY_NODE", "EGYPT_CAIRO_CENTRAL_WAREHOUSE", "HALFA_LOGISTICS_HUB"),
+                                    "totalUsers" to users.size,
+                                    "totalInvoices" to invoices.size,
+                                    "totalMovements" to movements.size,
+                                    "totalCustomers" to customers.size,
+                                    "totalFactoryItems" to factoryItems.size,
+                                    "totalFactoryMoves" to factoryMoves.size,
+                                    "totalHalfaInvoices" to halfaInvoices.size,
+                                    "lastBackupAt" to FieldValue.serverTimestamp(),
+                                    "lastUpdatedBy" to actor
+                                ),
+                                SetOptions.merge()
+                            ).await()
+                        }
+                        Unit
                     }
+
+                    syncJobs.awaitAll()
                 }
 
-                // 11. Cluster Server Info Metadata (Non-blocking)
-                runCatching {
-                    cRef.collection("server_status").document("cluster_meta").set(
-                        mapOf(
-                            "clusterCode" to cleanCluster,
-                            "serverPlatform" to "Google Cloud Firestore Enterprise",
-                            "projectId" to (firestore.app.options.projectId ?: "gen-lang-client-0220128746"),
-                            "databaseId" to databaseId,
-                            "status" to "ONLINE_ACTIVE",
-                            "supportedClients" to listOf("Android", "Windows_Desktop", "Web_Portal"),
-                            "egyptBranchLinked" to true,
-                            "primaryGoodsCurrency" to "EGP",
-                            "rawMaterialsSource" to "Egypt_Cairo_Hub",
-                            "networkSyncAccuracy" to "100% Exact Cross-Node Sync",
-                            "networkNodes" to listOf("SUDAN_FACTORY_NODE", "EGYPT_CAIRO_CENTRAL_WAREHOUSE", "HALFA_LOGISTICS_HUB"),
-                            "totalUsers" to users.size,
-                            "totalInvoices" to invoices.size,
-                            "totalMovements" to movements.size,
-                            "totalCustomers" to customers.size,
-                            "totalFactoryItems" to factoryItems.size,
-                            "totalFactoryMoves" to factoryMoves.size,
-                            "totalHalfaInvoices" to halfaInvoices.size,
-                            "lastBackupAt" to FieldValue.serverTimestamp(),
-                            "lastUpdatedBy" to actor
-                        ),
-                        SetOptions.merge()
-                    ).await()
-                }
-
-                _syncStepSummaries.value = stepSummaries
+                val totalSynced = syncedCount.get()
+                _syncStepSummaries.value = stepSummaries.toList()
 
                 if (criticalFailure != null) {
                     throw criticalFailure!!
                 }
-                if (anyFailure != null && syncedCount == 0) {
+                if (anyFailure != null && totalSynced == 0) {
                     throw anyFailure!!
                 }
 
@@ -3263,21 +3441,21 @@ class CloudErpSyncRepository(
                     recordDiagnostic(
                         action = "SYNC_ALL_TO_CLOUD",
                         status = "WARNING",
-                        count = syncedCount,
-                        message = "تم حفظ $syncedCount سجلاً على السيرفر مع تعذر بعض الخطوات ($failedStepNames)",
+                        count = totalSynced,
+                        message = "تم حفظ $totalSynced سجلاً على السيرفر مع تعذر بعض الخطوات ($failedStepNames)",
                         deviceId = deviceId
                     )
                 } else {
                     recordDiagnostic(
                         action = "SYNC_ALL_TO_CLOUD",
                         status = "SUCCESS",
-                        count = syncedCount,
-                        message = "تم حفظ ومزامنة $syncedCount سجلاً بنجاح على سيرفر Google Cloud دون المساس بالجلسات",
+                        count = totalSynced,
+                        message = "تم حفظ ومزامنة $totalSynced سجلاً بنجاح على سيرفر Google Cloud دون المساس بالجلسات",
                         deviceId = deviceId
                     )
                 }
-                Log.i(TAG, "Successfully synced $syncedCount total ERP entities to cloud cluster $cleanCluster")
-                syncedCount
+                Log.i(TAG, "Successfully synced $totalSynced total ERP entities to cloud cluster $cleanCluster")
+                totalSynced
             }.onFailure { err ->
                 val cleanCluster = safeId(clusterCode, DEFAULT_CLUSTER)
                 val entry = recordStructuredError(
@@ -3307,6 +3485,16 @@ class CloudErpSyncRepository(
             }
         }
     }
+
+    private data class SyncPrefetchMaps(
+        val userIds: Set<String>,
+        val invoicesMap: Map<String, com.google.firebase.firestore.DocumentSnapshot>,
+        val payDocs: Map<String, com.google.firebase.firestore.DocumentSnapshot>,
+        val movDocs: Map<String, com.google.firebase.firestore.DocumentSnapshot>,
+        val trfDocs: Map<String, com.google.firebase.firestore.DocumentSnapshot>,
+        val prodIds: Set<String>,
+        val whIds: Set<String>
+    )
 
     private fun accDaoOrNull(): ErpAccountingDao? = runCatching {
         PmpDatabase.getDatabase(firestore.app.applicationContext).erpAccountingDao()
@@ -5239,14 +5427,19 @@ class CloudErpSyncRepository(
             val roleKey = memberAccess.roleKey
             val cRef = clusterRef(cleanCluster)
             val src = com.google.firebase.firestore.Source.SERVER
-            val invCount = fetchCollectionCountBranchAware(cRef, "invoices", src, memberAccess)
-            val movCount = fetchCollectionCountBranchAware(cRef, "movements", src, memberAccess)
-            val prodCount = fetchCollectionCountBranchAware(cRef, "products", src, memberAccess)
-            val custCount = fetchCollectionCountBranchAware(cRef, "customers", src, memberAccess)
-            val userCount = if (roleKey == "ADMIN" || roleKey == "MANAGER") {
-                runCatching { cRef.collection("user_accounts").get(src).await().size() }.getOrDefault(0)
-            } else {
-                1
+            val (invCount, movCount, prodCount, custCount, userCount) = coroutineScope {
+                val invDef = async { fetchCollectionCountBranchAware(cRef, "invoices", src, memberAccess) }
+                val movDef = async { fetchCollectionCountBranchAware(cRef, "movements", src, memberAccess) }
+                val prodDef = async { fetchCollectionCountBranchAware(cRef, "products", src, memberAccess) }
+                val custDef = async { fetchCollectionCountBranchAware(cRef, "customers", src, memberAccess) }
+                val userDef = async {
+                    if (roleKey == "ADMIN" || roleKey == "MANAGER") {
+                        runCatching { cRef.collection("user_accounts").get(src).await().size() }.getOrDefault(0)
+                    } else {
+                        1
+                    }
+                }
+                listOf(invDef, movDef, prodDef, custDef, userDef).awaitAll()
             }
             val latency = System.currentTimeMillis() - start
 
@@ -5656,7 +5849,7 @@ class CloudErpSyncRepository(
         opsDao: OperationsDao,
         actor: String
     ): Int {
-        var count = 0
+        val count = AtomicInteger(0)
 
         suspend fun <T> pushItems(
             collection: String,
@@ -5664,6 +5857,7 @@ class CloudErpSyncRepository(
             keyOf: (T) -> String,
             toMap: (T) -> Map<String, Any?>
         ) {
+            if (items.isEmpty()) return
             items.chunked(250).forEach { chunk ->
                 val batch = firestore.batch()
                 chunk.forEach { item ->
@@ -5674,110 +5868,134 @@ class CloudErpSyncRepository(
                     batch.set(cRef.collection(collection).document(docId), data, SetOptions.merge())
                 }
                 batch.commit().await()
-                count += chunk.size
+                count.addAndGet(chunk.size)
             }
         }
 
-        pushItems("shift_production_logs", opsDao.getShiftLogsDirect(), { it.syncUuid }) { s ->
-            mapOf(
-                "id" to s.id, "syncUuid" to s.syncUuid, "shiftDate" to s.shiftDate, "shiftCode" to s.shiftCode,
-                "lineGroup" to s.lineGroup, "engineerName" to s.engineerName, "engineerUsername" to s.engineerUsername,
-                "activeLinesCount" to s.activeLinesCount, "workersPresent" to s.workersPresent,
-                "workersRequired" to s.workersRequired, "targetCartons" to s.targetCartons,
-                "producedCartons" to s.producedCartons, "productType" to s.productType,
-                "wasteCans" to s.wasteCans, "maxWasteAllowed" to s.maxWasteAllowed,
-                "technicalDowntimeMin" to s.technicalDowntimeMin, "materialDowntimeMin" to s.materialDowntimeMin,
-                "downtimeReason" to s.downtimeReason, "qualityStatus" to s.qualityStatus,
-                "qualityReviewedBy" to s.qualityReviewedBy, "branch" to s.branch,
-                "createdAt" to s.createdAt, "updatedAt" to s.updatedAt
-            )
+        val shiftLogs = opsDao.getShiftLogsDirect()
+        val pressMachines = opsDao.getPressMachinesDirect()
+        val toolCustodies = opsDao.getToolCustodiesDirect()
+        val dailyChecklists = opsDao.getDailyChecklistsDirect()
+        val employeeTasks = opsDao.getEmployeeTasksDirect()
+        val seqaofaEntries = opsDao.getSeqaofaEntriesDirect()
+        val inTransitShipments = opsDao.getInTransitShipmentsDirect()
+        val financialBudgets = opsDao.getFinancialBudgetsDirect()
+        val employeeRewards = opsDao.getEmployeeRewardsDirect()
+
+        coroutineScope {
+            listOf(
+                async {
+                    pushItems("shift_production_logs", shiftLogs, { it.syncUuid }) { s ->
+                        mapOf(
+                            "id" to s.id, "syncUuid" to s.syncUuid, "shiftDate" to s.shiftDate, "shiftCode" to s.shiftCode,
+                            "lineGroup" to s.lineGroup, "engineerName" to s.engineerName, "engineerUsername" to s.engineerUsername,
+                            "activeLinesCount" to s.activeLinesCount, "workersPresent" to s.workersPresent,
+                            "workersRequired" to s.workersRequired, "targetCartons" to s.targetCartons,
+                            "producedCartons" to s.producedCartons, "productType" to s.productType,
+                            "wasteCans" to s.wasteCans, "maxWasteAllowed" to s.maxWasteAllowed,
+                            "technicalDowntimeMin" to s.technicalDowntimeMin, "materialDowntimeMin" to s.materialDowntimeMin,
+                            "downtimeReason" to s.downtimeReason, "qualityStatus" to s.qualityStatus,
+                            "qualityReviewedBy" to s.qualityReviewedBy, "branch" to s.branch,
+                            "createdAt" to s.createdAt, "updatedAt" to s.updatedAt
+                        )
+                    }
+                },
+                async {
+                    pushItems("press_machines", pressMachines, { it.syncUuid }) { p ->
+                        mapOf(
+                            "id" to p.id, "syncUuid" to p.syncUuid, "machineCode" to p.machineCode,
+                            "machineName" to p.machineName, "lineCategory" to p.lineCategory, "pressStatus" to p.pressStatus,
+                            "assignedOperator" to p.assignedOperator, "lastMaintenanceDate" to p.lastMaintenanceDate,
+                            "notes" to p.notes, "branch" to p.branch, "updatedAt" to p.updatedAt
+                        )
+                    }
+                },
+                async {
+                    pushItems("tool_custodies", toolCustodies, { it.syncUuid }) { t ->
+                        mapOf(
+                            "id" to t.id, "syncUuid" to t.syncUuid, "toolCode" to t.toolCode, "toolName" to t.toolName,
+                            "department" to t.department, "custodianName" to t.custodianName,
+                            "custodianUsername" to t.custodianUsername, "quantityIssued" to t.quantityIssued,
+                            "quantityReturned" to t.quantityReturned, "damagedCount" to t.damagedCount,
+                            "status" to t.status, "issuedDate" to t.issuedDate, "notes" to t.notes, "updatedAt" to t.updatedAt
+                        )
+                    }
+                },
+                async {
+                    pushItems("daily_checklists", dailyChecklists, { it.syncUuid }) { c ->
+                        mapOf(
+                            "id" to c.id, "syncUuid" to c.syncUuid, "dateKey" to c.dateKey, "roleKey" to c.roleKey,
+                            "assigneeName" to c.assigneeName, "assigneeUsername" to c.assigneeUsername,
+                            "title" to c.title, "metricTarget" to c.metricTarget, "completed" to c.completed,
+                            "completedAt" to (c.completedAt ?: 0L), "note" to c.note, "branch" to c.branch,
+                            "createdAt" to c.createdAt, "updatedAt" to c.updatedAt
+                        )
+                    }
+                },
+                async {
+                    pushItems("employee_tasks", employeeTasks, { it.syncUuid }) { t ->
+                        mapOf(
+                            "id" to t.id, "syncUuid" to t.syncUuid, "taskCode" to t.taskCode, "title" to t.title,
+                            "description" to t.description, "roleKey" to t.roleKey, "assigneeName" to t.assigneeName,
+                            "assigneeUsername" to t.assigneeUsername, "assignedBy" to t.assignedBy, "priority" to t.priority,
+                            "status" to t.status, "dueDate" to t.dueDate, "targetValue" to t.targetValue,
+                            "achievedValue" to t.achievedValue, "hasDeviation" to t.hasDeviation, "branch" to t.branch,
+                            "createdAt" to t.createdAt, "updatedAt" to t.updatedAt
+                        )
+                    }
+                },
+                async {
+                    pushItems("seqaofa_entries", seqaofaEntries, { it.syncUuid }) { s ->
+                        mapOf(
+                            "id" to s.id, "syncUuid" to s.syncUuid, "entryDate" to s.entryDate, "hub" to s.hub,
+                            "custodianName" to s.custodianName, "direction" to s.direction, "amountSdg" to s.amountSdg,
+                            "exchangeRate" to s.exchangeRate, "equivalentEgp" to s.equivalentEgp,
+                            "purpose" to s.purpose, "referenceCode" to s.referenceCode, "recordedBy" to s.recordedBy,
+                            "createdAt" to s.createdAt, "updatedAt" to s.updatedAt
+                        )
+                    }
+                },
+                async {
+                    pushItems("in_transit_shipments", inTransitShipments, { it.syncUuid }) { m ->
+                        mapOf(
+                            "id" to m.id, "syncUuid" to m.syncUuid, "shipmentCode" to m.shipmentCode,
+                            "dispatchDate" to m.dispatchDate, "destinationHub" to m.destinationHub,
+                            "driverOrCarrier" to m.driverOrCarrier, "cartons116" to m.cartons116,
+                            "cartons1Kg" to m.cartons1Kg, "cartonsGallon" to m.cartonsGallon,
+                            "customsSdg" to m.customsSdg, "freightEgp" to m.freightEgp, "status" to m.status,
+                            "receivedBy" to m.receivedBy, "receivedAt" to (m.receivedAt ?: 0L), "notes" to m.notes,
+                            "createdAt" to m.createdAt, "updatedAt" to m.updatedAt
+                        )
+                    }
+                },
+                async {
+                    pushItems("financial_budgets", financialBudgets, { it.syncUuid }) { b ->
+                        mapOf(
+                            "id" to b.id, "syncUuid" to b.syncUuid, "periodMonth" to b.periodMonth,
+                            "category" to b.category, "department" to b.department, "currency" to b.currency,
+                            "plannedAmount" to b.plannedAmount, "actualAmount" to b.actualAmount,
+                            "deviationPercent" to b.deviationPercent, "maxAllowedDeviationPercent" to b.maxAllowedDeviationPercent,
+                            "supervisorName" to b.supervisorName, "notes" to b.notes, "updatedAt" to b.updatedAt
+                        )
+                    }
+                },
+                async {
+                    pushItems("employee_rewards", employeeRewards, { it.syncUuid }) { r ->
+                        mapOf(
+                            "id" to r.id, "syncUuid" to r.syncUuid, "periodLabel" to r.periodLabel,
+                            "employeeName" to r.employeeName, "employeeUsername" to r.employeeUsername,
+                            "roleKey" to r.roleKey, "roleTitle" to r.roleTitle, "completionPercent" to r.completionPercent,
+                            "deviationPercent" to r.deviationPercent, "errorCount" to r.errorCount,
+                            "innovationCount" to r.innovationCount, "bonusTier" to r.bonusTier,
+                            "bonusMonths" to r.bonusMonths, "evaluatedBy" to r.evaluatedBy,
+                            "notes" to r.notes, "updatedAt" to r.updatedAt
+                        )
+                    }
+                }
+            ).awaitAll()
         }
 
-        pushItems("press_machines", opsDao.getPressMachinesDirect(), { it.syncUuid }) { p ->
-            mapOf(
-                "id" to p.id, "syncUuid" to p.syncUuid, "machineCode" to p.machineCode,
-                "machineName" to p.machineName, "lineCategory" to p.lineCategory, "pressStatus" to p.pressStatus,
-                "assignedOperator" to p.assignedOperator, "lastMaintenanceDate" to p.lastMaintenanceDate,
-                "notes" to p.notes, "branch" to p.branch, "updatedAt" to p.updatedAt
-            )
-        }
-
-        pushItems("tool_custodies", opsDao.getToolCustodiesDirect(), { it.syncUuid }) { t ->
-            mapOf(
-                "id" to t.id, "syncUuid" to t.syncUuid, "toolCode" to t.toolCode, "toolName" to t.toolName,
-                "department" to t.department, "custodianName" to t.custodianName,
-                "custodianUsername" to t.custodianUsername, "quantityIssued" to t.quantityIssued,
-                "quantityReturned" to t.quantityReturned, "damagedCount" to t.damagedCount,
-                "status" to t.status, "issuedDate" to t.issuedDate, "notes" to t.notes, "updatedAt" to t.updatedAt
-            )
-        }
-
-        pushItems("daily_checklists", opsDao.getDailyChecklistsDirect(), { it.syncUuid }) { c ->
-            mapOf(
-                "id" to c.id, "syncUuid" to c.syncUuid, "dateKey" to c.dateKey, "roleKey" to c.roleKey,
-                "assigneeName" to c.assigneeName, "assigneeUsername" to c.assigneeUsername,
-                "title" to c.title, "metricTarget" to c.metricTarget, "completed" to c.completed,
-                "completedAt" to (c.completedAt ?: 0L), "note" to c.note, "branch" to c.branch,
-                "createdAt" to c.createdAt, "updatedAt" to c.updatedAt
-            )
-        }
-
-        pushItems("employee_tasks", opsDao.getEmployeeTasksDirect(), { it.syncUuid }) { t ->
-            mapOf(
-                "id" to t.id, "syncUuid" to t.syncUuid, "taskCode" to t.taskCode, "title" to t.title,
-                "description" to t.description, "roleKey" to t.roleKey, "assigneeName" to t.assigneeName,
-                "assigneeUsername" to t.assigneeUsername, "assignedBy" to t.assignedBy, "priority" to t.priority,
-                "status" to t.status, "dueDate" to t.dueDate, "targetValue" to t.targetValue,
-                "achievedValue" to t.achievedValue, "hasDeviation" to t.hasDeviation, "branch" to t.branch,
-                "createdAt" to t.createdAt, "updatedAt" to t.updatedAt
-            )
-        }
-
-        pushItems("seqaofa_entries", opsDao.getSeqaofaEntriesDirect(), { it.syncUuid }) { s ->
-            mapOf(
-                "id" to s.id, "syncUuid" to s.syncUuid, "entryDate" to s.entryDate, "hub" to s.hub,
-                "custodianName" to s.custodianName, "direction" to s.direction, "amountSdg" to s.amountSdg,
-                "exchangeRate" to s.exchangeRate, "equivalentEgp" to s.equivalentEgp,
-                "purpose" to s.purpose, "referenceCode" to s.referenceCode, "recordedBy" to s.recordedBy,
-                "createdAt" to s.createdAt, "updatedAt" to s.updatedAt
-            )
-        }
-
-        pushItems("in_transit_shipments", opsDao.getInTransitShipmentsDirect(), { it.syncUuid }) { m ->
-            mapOf(
-                "id" to m.id, "syncUuid" to m.syncUuid, "shipmentCode" to m.shipmentCode,
-                "dispatchDate" to m.dispatchDate, "destinationHub" to m.destinationHub,
-                "driverOrCarrier" to m.driverOrCarrier, "cartons116" to m.cartons116,
-                "cartons1Kg" to m.cartons1Kg, "cartonsGallon" to m.cartonsGallon,
-                "customsSdg" to m.customsSdg, "freightEgp" to m.freightEgp, "status" to m.status,
-                "receivedBy" to m.receivedBy, "receivedAt" to (m.receivedAt ?: 0L), "notes" to m.notes,
-                "createdAt" to m.createdAt, "updatedAt" to m.updatedAt
-            )
-        }
-
-        pushItems("financial_budgets", opsDao.getFinancialBudgetsDirect(), { it.syncUuid }) { b ->
-            mapOf(
-                "id" to b.id, "syncUuid" to b.syncUuid, "periodMonth" to b.periodMonth,
-                "category" to b.category, "department" to b.department, "currency" to b.currency,
-                "plannedAmount" to b.plannedAmount, "actualAmount" to b.actualAmount,
-                "deviationPercent" to b.deviationPercent, "maxAllowedDeviationPercent" to b.maxAllowedDeviationPercent,
-                "supervisorName" to b.supervisorName, "notes" to b.notes, "updatedAt" to b.updatedAt
-            )
-        }
-
-        pushItems("employee_rewards", opsDao.getEmployeeRewardsDirect(), { it.syncUuid }) { r ->
-            mapOf(
-                "id" to r.id, "syncUuid" to r.syncUuid, "periodLabel" to r.periodLabel,
-                "employeeName" to r.employeeName, "employeeUsername" to r.employeeUsername,
-                "roleKey" to r.roleKey, "roleTitle" to r.roleTitle, "completionPercent" to r.completionPercent,
-                "deviationPercent" to r.deviationPercent, "errorCount" to r.errorCount,
-                "innovationCount" to r.innovationCount, "bonusTier" to r.bonusTier,
-                "bonusMonths" to r.bonusMonths, "evaluatedBy" to r.evaluatedBy,
-                "notes" to r.notes, "updatedAt" to r.updatedAt
-            )
-        }
-
-        return count
+        return count.get()
     }
 
     private suspend fun restoreFactoryOperationsFromCloud(
@@ -8615,58 +8833,79 @@ class CloudErpSyncRepository(
     ): Result<Int> = withContext(Dispatchers.IO) {
         syncMutex.withLock {
             runCatching {
-                val cRef = clusterRef(clusterCode)
-                var deletedDocs = 0
-
-                val collectionsToWipe = listOf(
-                    "movements",
-                    "transfers",
-                    "invoices",
-                    "invoice_items",
-                    "invoice_payments",
-                    "daily_closings",
-                    "stock_moves",
-                    "production_batches",
-                    "paint_batches",
-                    "factory_moves",
-                    "halfa_invoices",
-                    "audit_logs",
-                    "deleted_users"
-                )
-
-                for (coll in collectionsToWipe) {
-                    try {
-                        val snapshot = cRef.collection(coll).get().await()
-                        if (!snapshot.isEmpty) {
-                            snapshot.documents.chunked(400).forEach { chunk ->
-                                val batch = firestore.batch()
-                                chunk.forEach { doc ->
-                                    batch.delete(doc.reference)
-                                    deletedDocs++
-                                }
-                                batch.commit().await()
-                            }
-                        }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Notice during server collection wipe ($coll): ${e.message}")
-                    }
+                val cleanCluster = safeId(clusterCode, DEFAULT_CLUSTER)
+                if (cleanCluster.equals(DEPRECATED_V16_CLUSTER, ignoreCase = true)) {
+                    throw SecurityException("تم حظر الكتابة إلى الكلاستر المهجور $DEPRECATED_V16_CLUSTER لحماية الصلاحيات.")
                 }
 
-                // 1.5 Update Cluster Epoch to permanently invalidate any prior records on older clients
+                val fbUser = getOrEnsureActiveFirebaseUser()
+                if (fbUser == null || fbUser.isAnonymous) {
+                    throw SecurityException("يرجى تسجيل الدخول بحساب Google المعتمد للمدير العام قبل تصفير بيانات السيرفر.")
+                }
+
+                val memberAccess = ensureOwnClusterMemberRegistration(
+                    clusterCode = cleanCluster,
+                    account = null,
+                    fbUid = fbUser.uid,
+                    fbEmail = fbUser.email,
+                    requireServer = true
+                )
+                if (!memberAccess.isAuthorized) {
+                    throw SecurityException("حسابك الحالي غير معتمد أو غير مفعل في عضوية الكلاستر ($cleanCluster) على السيرفر.")
+                }
+                if (memberAccess.roleKey != "ADMIN") {
+                    throw SecurityException("صلاحية تصفير وحذف سجلات السيرفر مقتصره على المدير العام (ADMIN) فقط على مستوى السيرفر.")
+                }
+
+                val cRef = clusterRef(cleanCluster)
+
+                // 1. Update cluster_epoch on Firestore FIRST (so pre-epoch records in immutable ledgers are globally invalidated,
+                // and fail fast before mutating local Room if server write is rejected)
                 val wipeTimestamp = System.currentTimeMillis()
-                DeletedRecordsRegistry.setClusterEpoch(wipeTimestamp, actor)
                 val epochDoc = mapOf(
                     "wipeTimestamp" to wipeTimestamp,
                     "wipedBy" to actor,
                     "reason" to "WIPE_AND_RESET_FRESH",
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                runCatching {
-                    cRef.collection("system_metadata").document("cluster_epoch").set(epochDoc, SetOptions.merge()).await()
-                    firestore.collection("system_metadata").document("cluster_epoch").set(epochDoc, SetOptions.merge()).await()
-                }
+                cRef.collection("system_metadata").document("cluster_epoch").set(epochDoc, SetOptions.merge()).await()
+                DeletedRecordsRegistry.setClusterEpoch(wipeTimestamp, actor)
 
-                // 2. Clear local operational tables in Room
+                // 2. Concurrently delete only collections permitted for deletion in firestore.rules
+                // Immutable append-only ledgers (movements, transfers, invoice_payments, audit_logs, etc.)
+                // are permanently invalidated across all devices via cluster_epoch without causing PERMISSION_DENIED bursts.
+                val deletableCollections = listOf(
+                    "invoices",
+                    "invoice_items",
+                    "daily_closings",
+                    "stock_moves",
+                    "paint_batches",
+                    "factory_moves",
+                    "halfa_invoices",
+                    "deleted_users",
+                    "deleted_records"
+                )
+                val deletedDocs = AtomicInteger(0)
+                coroutineScope {
+                    deletableCollections.map { coll ->
+                        async {
+                            val snapshot = cRef.collection(coll).get(Source.SERVER).await()
+                            if (!snapshot.isEmpty) {
+                                snapshot.documents.chunked(400).forEach { chunk ->
+                                    val batch = firestore.batch()
+                                    chunk.forEach { doc ->
+                                        batch.delete(doc.reference)
+                                    }
+                                    batch.commit().await()
+                                    deletedDocs.addAndGet(chunk.size)
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+                val totalDeletedDocs = deletedDocs.get()
+
+                // 3. Clear local operational tables in Room ONLY after Firestore wipe succeeds
                 dao.clearAllMovements()
                 dao.clearAllTransfers()
                 dao.clearAllDailyClosings()
@@ -8679,7 +8918,7 @@ class CloudErpSyncRepository(
                 dao.clearAllHalfaInvoices()
                 dao.clearAllAuditLogs()
 
-                // 3. Ensure baseline Cashboxes exist locally and on the server
+                // 4. Ensure baseline Cashboxes & Warehouses exist locally and on the server
                 val existingBoxes = dao.getCashboxesDirect()
                 if (existingBoxes.isEmpty()) {
                     val defaultCashboxes = listOf(
@@ -8706,7 +8945,6 @@ class CloudErpSyncRepository(
                     cbBatch.commit().await()
                 }
 
-                // 4. Ensure baseline Warehouses exist
                 val existingWarehouses = dao.getWarehousesDirect()
                 if (existingWarehouses.isEmpty()) {
                     val defaultWarehouses = listOf(
@@ -8739,17 +8977,17 @@ class CloudErpSyncRepository(
                     stage = TransactionStage.ROOM_TX_COMMIT,
                     status = TraceStatus.SUCCESS,
                     entityType = "erp_clusters",
-                    details = "تم حذف كافة سجلات السيرفر ($deletedDocs مستنداً) والبدء من جديد ببيانات نظيفة"
+                    details = "تم تصفير حقبة الكلاستر وحذف السجلات القابلة للحذف ($totalDeletedDocs مستنداً) والبدء من جديد ببيانات نظيفة"
                 )
 
                 recordDiagnostic(
                     action = "WIPE_SERVER_CLUSTER",
                     status = "SUCCESS",
-                    count = deletedDocs,
-                    message = "تم حذف كافة سجلات السيرفر ($deletedDocs مستنداً) بنجاح والبدء من جديد ببيانات نظيفة"
+                    count = totalDeletedDocs,
+                    message = "تم حذف وتصفير سجلات السيرفر ($totalDeletedDocs مستنداً) بنجاح والبدء من جديد ببيانات نظيفة"
                 )
 
-                deletedDocs
+                totalDeletedDocs
             }
         }
     }

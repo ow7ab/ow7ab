@@ -49,6 +49,7 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
     private var cloudObserverJob: Job? = null
     private var cloudObserverUid: String? = null
     private var serverHealthJob: Job? = null
+    private var manualSyncJob: Job? = null
     @Volatile
     private var lastHealthCheckAtMs: Long = 0L
     private val healthCheckLock = Any()
@@ -4137,67 +4138,94 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun syncAllErpDataToServer() {
-        viewModelScope.launch {
-            val authUser = runCatching { cloudErpSyncRepo.getOrEnsureActiveFirebaseUser() }.getOrNull()
-            if (authUser == null) {
-                DatabaseBackupManager.saveLocalSnapshot(getApplication(), repository.getDao())
-                _cloudSyncState.value = "محفوظ محلياً بأمان • بانتظار تفعيل الاتصال السحابي"
-                postMessage(
-                    "تم حفظ البيانات محلياً بنجاح. لتفعيل المزامنة السحابية على هذا الجهاز، يرجى التأكد من الاتصال بالإنترنت."
+        if (manualSyncJob?.isActive == true) return
+        _isSyncing.value = true
+        _cloudSyncState.value = "جارٍ التحقق من الاتصال والمزامنة السحابية الفورية مع السيرفر..."
+        manualSyncJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val authUser = runCatching { cloudErpSyncRepo.getOrEnsureActiveFirebaseUser() }.getOrNull()
+                if (authUser == null) {
+                    DatabaseBackupManager.saveLocalSnapshot(getApplication(), repository.getDao())
+                    _cloudSyncState.value = "محفوظ محلياً بأمان • بانتظار تفعيل الاتصال السحابي"
+                    postMessage(
+                        "تم حفظ البيانات محلياً بنجاح. لتفعيل المزامنة السحابية على هذا الجهاز، يرجى التأكد من الاتصال بالإنترنت."
+                    )
+                    return@launch
+                }
+                _cloudSyncState.value = "جارٍ حفظ ورفع كافة البيانات والمستخدمين لسيرفر Google Cloud..."
+
+                val deviceId = com.example.util.BiometricPreferenceManager.getDeviceIdentifier(getApplication())
+                val isManager = currentUser.value.isSystemManager()
+                val activeId = activeSessionUserId.value
+
+                val result = cloudErpSyncRepo.syncAllLocalToCloud(
+                    clusterCode = serverClusterCode.value,
+                    dao = repository.getDao(),
+                    isManager = isManager,
+                    activeUserId = activeId,
+                    deviceId = deviceId,
+                    invDao = database.erpInventoryDao(),
+                    pullAndMergeUsersFirst = true
                 )
-                return@launch
-            }
-            _isSyncing.value = true
-            _cloudSyncState.value = "جارٍ حفظ ورفع كافة البيانات والمستخدمين لسيرفر Google Cloud..."
 
-            val deviceId = com.example.util.BiometricPreferenceManager.getDeviceIdentifier(getApplication())
-            val isManager = currentUser.value.isSystemManager()
-            val activeId = activeSessionUserId.value
-
-            DatabaseBackupManager.saveLocalSnapshot(getApplication(), repository.getDao())
-            cloudErpSyncRepo.pullAndMergeCloudUsers(serverClusterCode.value, repository.getDao(), activeId, deviceId)
-
-            val result = cloudErpSyncRepo.syncAllLocalToCloud(serverClusterCode.value, repository.getDao(), isManager, activeId, deviceId)
-            _isSyncing.value = false
-
-            result.onSuccess { count ->
-                _cloudSyncState.value = "تمت المزامنة بنجاح ($count سجلاً محفوظاً على السيرفر)"
-                postMessage("تم حفظ ومزامنة $count سجلاً على سيرفر Google Cloud بنجاح دون المساس بالجلسات أو الأجهزة المتصلة!")
-                checkServerHealth()
-            }.onFailure { err ->
-                _cloudSyncState.value = "فشلت المزامنة: ${err.message}"
-                postMessage("تعذر الحفظ على السيرفر: ${err.message}", isError = true)
+                result.onSuccess { count ->
+                    _cloudSyncState.value = "تمت المزامنة بنجاح ($count سجلاً محفوظاً على السيرفر)"
+                    postMessage("تم حفظ ومزامنة $count سجلاً على سيرفر Google Cloud بنجاح دون المساس بالجلسات أو الأجهزة المتصلة!")
+                    launch(Dispatchers.IO) {
+                        runCatching { DatabaseBackupManager.saveLocalSnapshot(getApplication(), repository.getDao()) }
+                    }
+                    checkServerHealthThrottled(minIntervalMs = 2_000L, force = true)
+                }.onFailure { err ->
+                    val safeMsg = com.example.data.remote.CloudSyncErrorTracker.sanitizeCloudMessage(err.message)
+                    _cloudSyncState.value = "فشلت المزامنة: $safeMsg"
+                    postMessage("تعذر الحفظ على السيرفر: $safeMsg", isError = true)
+                }
+            } finally {
+                _isSyncing.value = false
             }
         }
     }
 
     fun restoreAllErpDataFromServer() {
-        viewModelScope.launch {
-            val authUser = runCatching { cloudErpSyncRepo.getOrEnsureActiveFirebaseUser() }.getOrNull()
-            if (authUser == null) {
-                _cloudSyncState.value = "بانتظار تفعيل الاتصال السحابي للاستعادة"
-                postMessage(
-                    "لم يتم ربط هذا الجهاز بالسيرفر السحابي بعد — تأكد من الاتصال بالإنترنت للمزامنة السحابية."
+        if (manualSyncJob?.isActive == true) return
+        _isSyncing.value = true
+        _cloudSyncState.value = "جارٍ استعادة ومزامنة البيانات من سيرفر Google Cloud..."
+        manualSyncJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val authUser = runCatching { cloudErpSyncRepo.getOrEnsureActiveFirebaseUser() }.getOrNull()
+                if (authUser == null) {
+                    _cloudSyncState.value = "بانتظار تفعيل الاتصال السحابي للاستعادة"
+                    postMessage(
+                        "لم يتم ربط هذا الجهاز بالسيرفر السحابي بعد — تأكد من الاتصال بالإنترنت للمزامنة السحابية."
+                    )
+                    return@launch
+                }
+
+                val deviceId = com.example.util.BiometricPreferenceManager.getDeviceIdentifier(getApplication())
+                val activeId = activeSessionUserId.value
+
+                val result = cloudErpSyncRepo.restoreCloudToLocal(
+                    clusterCode = serverClusterCode.value,
+                    dao = repository.getDao(),
+                    currentActiveUserId = activeId,
+                    deviceId = deviceId,
+                    invDao = database.erpInventoryDao()
                 )
-                return@launch
-            }
-            _isSyncing.value = true
-            _cloudSyncState.value = "جارٍ استعادة ومزامنة البيانات من سيرفر Google Cloud..."
 
-            val deviceId = com.example.util.BiometricPreferenceManager.getDeviceIdentifier(getApplication())
-            val activeId = activeSessionUserId.value
-
-            val result = cloudErpSyncRepo.restoreCloudToLocal(serverClusterCode.value, repository.getDao(), activeId, deviceId)
-            _isSyncing.value = false
-
-            result.onSuccess { count ->
-                DatabaseBackupManager.saveLocalSnapshot(getApplication(), repository.getDao())
-                _cloudSyncState.value = "تمت استعادة $count سجلاً من السيرفر"
-                postMessage("تمت استعادة ومزامنة $count سجلاً من سيرفر Google Cloud بنجاح وتحديث كافة السجلات المحلية!")
-                checkServerHealth()
-            }.onFailure { err ->
-                _cloudSyncState.value = "تعذرت الاستعادة: ${err.message}"
-                postMessage("تعذرت استعادة البيانات من السيرفر: ${err.message}", isError = true)
+                result.onSuccess { count ->
+                    _cloudSyncState.value = "تمت استعادة $count سجلاً من السيرفر"
+                    postMessage("تمت استعادة ومزامنة $count سجلاً من سيرفر Google Cloud بنجاح وتحديث كافة السجلات المحلية!")
+                    launch(Dispatchers.IO) {
+                        runCatching { DatabaseBackupManager.saveLocalSnapshot(getApplication(), repository.getDao()) }
+                    }
+                    checkServerHealthThrottled(minIntervalMs = 2_000L, force = true)
+                }.onFailure { err ->
+                    val safeMsg = com.example.data.remote.CloudSyncErrorTracker.sanitizeCloudMessage(err.message)
+                    _cloudSyncState.value = "تعذرت الاستعادة: $safeMsg"
+                    postMessage("تعذرت استعادة البيانات من السيرفر: $safeMsg", isError = true)
+                }
+            } finally {
+                _isSyncing.value = false
             }
         }
     }
@@ -4207,45 +4235,80 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
         onAuthError: (String) -> Unit = {},
         onComplete: (Boolean, String) -> Unit = { _, _ -> }
     ) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             if (!checkOnlineBeforeTransaction("تصفير وحذف جميع سجلات السيرفر")) {
-                onAuthError("لا يمكن تصفير السيرفر بدون اتصال بالإنترنت")
+                withContext(Dispatchers.Main) {
+                    onAuthError("لا يمكن تصفير السيرفر بدون اتصال بالإنترنت")
+                }
                 return@launch
             }
             val authRes = repository.verifySystemManagerPassword(managerPassword)
-            authRes.onSuccess {
-                wipeAllServerDataAndStartFresh(onComplete)
-            }.onFailure { err ->
+            val matchedManager = authRes.getOrElse { err ->
                 val msg = err.message ?: "كلمة المرور الخاصة بمدير النظام غير صحيحة!"
                 postMessage(msg, isError = true)
-                onAuthError(msg)
+                withContext(Dispatchers.Main) {
+                    onAuthError(msg)
+                }
+                return@launch
             }
+            executeServerWipe(
+                actor = "${matchedManager.fullName} (${matchedManager.userCode})",
+                onComplete = onComplete
+            )
         }
     }
 
     fun wipeAllServerDataAndStartFresh(onComplete: (Boolean, String) -> Unit = { _, _ -> }) {
-        viewModelScope.launch {
-            _isSyncing.value = true
-            _cloudSyncState.value = "جارٍ حذف كافة السجلات من السيرفر وإعادة الضبط ببيانات نظيفة..."
-            val result = cloudErpSyncRepo.wipeAllServerClusterDataAndResetFresh(
-                serverClusterCode.value,
-                repository.getDao(),
-                resolveUserActor("مدير النظام")
+        viewModelScope.launch(Dispatchers.IO) {
+            executeServerWipe(
+                actor = resolveUserActor("مدير النظام"),
+                onComplete = onComplete
             )
-            _isSyncing.value = false
+        }
+    }
+
+    private suspend fun executeServerWipe(
+        actor: String,
+        onComplete: (Boolean, String) -> Unit
+    ) {
+        manualSyncJob?.cancel()
+        _isSyncing.value = true
+        _cloudSyncState.value = "جارٍ حذف كافة السجلات من السيرفر وإعادة الضبط ببيانات نظيفة..."
+        try {
+            val result = cloudErpSyncRepo.wipeAllServerClusterDataAndResetFresh(
+                clusterCode = serverClusterCode.value,
+                dao = repository.getDao(),
+                actor = actor
+            )
             result.onSuccess { count ->
-                kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    DatabaseBackupManager.saveLocalSnapshot(getApplication(), repository.getDao())
-                }
                 _cloudSyncState.value = "تم حذف جميع السجلات من السيرفر وبدء البيانات من جديد بنجاح"
                 postMessage("تم حذف $count سجلاً من السيرفر وتصفير الحركات والبدء من جديد بنجاح!")
-                checkServerHealth()
-                onComplete(true, "تم حذف $count سجلاً من السيرفر وإعادة الضبط بنجاح")
+                withContext(Dispatchers.Main) {
+                    onComplete(true, "تم حذف $count سجلاً من السيرفر وإعادة الضبط بنجاح")
+                }
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching { DatabaseBackupManager.saveLocalSnapshot(getApplication(), repository.getDao()) }
+                }
+                checkServerHealthThrottled(minIntervalMs = 2_000L, force = true)
             }.onFailure { err ->
-                _cloudSyncState.value = "فشل حذف بيانات السيرفر: ${err.message}"
-                postMessage("تعذر حذف السجلات من السيرفر: ${err.message}", isError = true)
-                onComplete(false, err.message ?: "فشلت العملية")
+                val safeMsg = com.example.data.remote.CloudSyncErrorTracker.sanitizeCloudMessage(err.message)
+                    .ifBlank { "تعذر حذف السجلات من السيرفر" }
+                _cloudSyncState.value = "فشل حذف بيانات السيرفر: $safeMsg"
+                postMessage("تعذر حذف السجلات من السيرفر: $safeMsg", isError = true)
+                withContext(Dispatchers.Main) {
+                    onComplete(false, safeMsg)
+                }
             }
+        } catch (e: Exception) {
+            val safeMsg = com.example.data.remote.CloudSyncErrorTracker.sanitizeCloudMessage(e.message)
+                .ifBlank { "تعذر حذف السجلات من السيرفر" }
+            _cloudSyncState.value = "فشل حذف بيانات السيرفر: $safeMsg"
+            postMessage("تعذر حذف السجلات من السيرفر: $safeMsg", isError = true)
+            withContext(Dispatchers.Main) {
+                onComplete(false, safeMsg)
+            }
+        } finally {
+            _isSyncing.value = false
         }
     }
 

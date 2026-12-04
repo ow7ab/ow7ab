@@ -20,6 +20,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -49,6 +51,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -599,9 +603,11 @@ fun GlassTextField(
     placeholder: String = "",
     leadingIcon: ImageVector? = null,
     isNumber: Boolean = false,
+    isPassword: Boolean = false,
     readOnly: Boolean = false
 ) {
     val isDark = PmpThemeController.isDarkModeActive
+    var passwordVisible by remember { mutableStateOf(false) }
     Column(modifier = modifier) {
         if (label.isNotBlank()) {
             Text(
@@ -630,6 +636,22 @@ fun GlassTextField(
             leadingIcon = leadingIcon?.let {
                 { Icon(it, contentDescription = null, tint = PmpBlue) }
             },
+            trailingIcon = if (isPassword) {
+                {
+                    IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                        Icon(
+                            imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = if (passwordVisible) "إخفاء كلمة المرور" else "إظهار كلمة المرور",
+                            tint = PmpBlue
+                        )
+                    }
+                }
+            } else null,
+            visualTransformation = if (isPassword && !passwordVisible) {
+                PasswordVisualTransformation()
+            } else {
+                VisualTransformation.None
+            },
             readOnly = readOnly,
             singleLine = true,
             textStyle = LocalTextStyle.current.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
@@ -644,7 +666,11 @@ fun GlassTextField(
                 cursorColor = PmpBlue
             ),
             keyboardOptions = KeyboardOptions(
-                keyboardType = if (isNumber) KeyboardType.Decimal else KeyboardType.Text
+                keyboardType = when {
+                    isNumber -> KeyboardType.Decimal
+                    isPassword -> KeyboardType.Password
+                    else -> KeyboardType.Text
+                }
             ),
             modifier = Modifier.fillMaxWidth()
         )

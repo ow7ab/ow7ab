@@ -5,7 +5,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -310,9 +312,10 @@ fun ServerWipeDangerDialog(
 ) {
     var managerPassword by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var isProcessing by remember { mutableStateOf(false) }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isProcessing) onDismiss() },
         modifier = Modifier
             .fillMaxWidth(0.95f)
             .border(2.5.dp, Color(0xFFDC2626), RoundedCornerShape(24.dp)),
@@ -354,7 +357,9 @@ fun ServerWipeDangerDialog(
         },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Surface(
@@ -398,6 +403,8 @@ fun ServerWipeDangerDialog(
                     label = "كلمة المرور الخاصة بمدير النظام *",
                     placeholder = "أدخل كلمة مرور أو PIN مدير النظام للتأكيد...",
                     leadingIcon = Icons.Default.Lock,
+                    isPassword = true,
+                    readOnly = isProcessing,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("manager_wipe_password_input")
@@ -407,7 +414,9 @@ fun ServerWipeDangerDialog(
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = Color(0xFFDC2626),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("server_wipe_error_banner")
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -433,38 +442,63 @@ fun ServerWipeDangerDialog(
             ) {
                 Button(
                     onClick = {
-                        if (managerPassword.trim().isEmpty()) {
+                        if (isProcessing) return@Button
+                        val cleanPwd = managerPassword.trim()
+                        if (cleanPwd.isEmpty()) {
                             errorMessage = "يرجى إدخال كلمة المرور الخاصة بمدير النظام أولاً"
                             return@Button
                         }
-                        onConfirmWithPassword(managerPassword.trim()) { err ->
+                        errorMessage = null
+                        isProcessing = true
+                        onConfirmWithPassword(cleanPwd) { err ->
+                            isProcessing = false
                             errorMessage = err
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                    enabled = !isProcessing,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFFDC2626),
+                        disabledContainerColor = Color(0xFFB91C1C).copy(alpha = 0.7f)
+                    ),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("confirm_danger_wipe_server_button")
                 ) {
-                    Icon(Icons.Default.DeleteForever, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "تأكيد كلمة المرور وحذف سجلات السيرفر نهائياً",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
+                    if (isProcessing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "جارٍ التحقق وتصفير السيرفر...",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                    } else {
+                        Icon(Icons.Default.DeleteForever, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "تأكيد كلمة المرور وحذف سجلات السيرفر نهائياً",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                    }
                 }
 
                 OutlinedButton(
-                    onClick = onDismiss,
+                    onClick = { if (!isProcessing) onDismiss() },
+                    enabled = !isProcessing,
                     border = BorderStroke(1.5.dp, Color(0xFF475569)),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
+                        .heightIn(min = 48.dp)
                 ) {
                     Text(
                         text = "إلغاء وتراجع فوري (عدم الحذف)",

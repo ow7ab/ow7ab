@@ -1690,9 +1690,11 @@ fun SyncDiagnosticDashboardView(
                     viewModel.verifyAndWipeAllServerData(
                         managerPassword = password,
                         onAuthError = onError,
-                        onComplete = { ok, _ ->
+                        onComplete = { ok, msg ->
                             if (ok) {
                                 showWipeConfirmDialog = false
+                            } else {
+                                onError(msg.ifBlank { "تعذرت عملية تصفير بيانات السيرفر، يرجى المحاولة مرة أخرى." })
                             }
                         }
                     )

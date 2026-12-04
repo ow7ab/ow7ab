@@ -1831,30 +1831,44 @@ class PmpRepository(
         return Result.success(activeTarget.copy(isCurrentSession = true))
     }
 
-    suspend fun verifySystemManagerPassword(passwordInput: String): Result<UserAccountEntity> {
-        val cleanInput = passwordInput.trim()
-        if (cleanInput.isBlank()) {
-            return Result.failure(Exception("يرجى إدخال كلمة المرور الخاصة بمدير النظام لتأكيد الحذف"))
-        }
-        val allUsers = dao.getAllUserAccounts().first()
-        val managers = allUsers.filter {
-            it.role.contains("مدير النظام") || it.username.equals("admin", ignoreCase = true)
-        }
-        val matchedManager = managers.firstOrNull {
-            com.example.util.PasswordSecurityUtil.verifyPassword(cleanInput, it.pinOrPassword)
-        }
-        return if (matchedManager != null) {
-            if (com.example.util.PasswordSecurityUtil.needsUpgradeToPbkdf2(matchedManager.pinOrPassword)) {
-                val upgraded = matchedManager.copy(pinOrPassword = com.example.util.PasswordSecurityUtil.hashPassword(cleanInput))
-                dao.updateUserAccount(upgraded)
-                Result.success(upgraded)
-            } else {
-                Result.success(matchedManager)
+    suspend fun verifySystemManagerPassword(passwordInput: String): Result<UserAccountEntity> =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val cleanInput = com.example.util.PasswordSecurityUtil.normalizeDigitsAndControlChars(passwordInput)
+            if (cleanInput.isBlank()) {
+                return@withContext Result.failure(Exception("يرجى إدخال كلمة المرور الخاصة بمدير النظام لتأكيد الحذف"))
             }
-        } else {
-            Result.failure(Exception("كلمة المرور الخاصة بمدير النظام غير صحيحة! تم إيقاف عملية تصفير السيرفر."))
+            val allUsers = dao.getUserAccountsDirect()
+            val managers = allUsers.filter { user ->
+                user.active &&
+                    !com.example.util.EnterpriseRbacManager.isScopedAdministrator(user) &&
+                    (
+                        user.role.contains("مدير النظام") ||
+                            user.role.contains("المدير العام") ||
+                            user.username.equals("admin", ignoreCase = true) ||
+                            user.userCode.equals("USR-ADMIN", ignoreCase = true) ||
+                            user.userCode.equals("USR-HQ-001", ignoreCase = true)
+                        )
+            }
+            if (managers.isEmpty()) {
+                return@withContext Result.failure(Exception("لا يوجد حساب مدير نظام نشط متاح على الجهاز للتحقق من كلمة المرور."))
+            }
+            val matchedManager = managers.firstOrNull {
+                com.example.util.PasswordSecurityUtil.verifyPassword(cleanInput, it.pinOrPassword)
+            }
+            if (matchedManager != null) {
+                if (com.example.util.PasswordSecurityUtil.needsUpgradeToPbkdf2(matchedManager.pinOrPassword)) {
+                    val upgraded = matchedManager.copy(
+                        pinOrPassword = com.example.util.PasswordSecurityUtil.hashPassword(cleanInput)
+                    )
+                    dao.updateUserAccount(upgraded)
+                    Result.success(upgraded)
+                } else {
+                    Result.success(matchedManager)
+                }
+            } else {
+                Result.failure(Exception("كلمة المرور الخاصة بمدير النظام غير صحيحة! تم إيقاف عملية تصفير السيرفر."))
+            }
         }
-    }
 
     suspend fun toggleUserAccountActive(user: UserAccountEntity, actor: String): Result<Unit> {
         if (user.isCurrentSession && user.active) {

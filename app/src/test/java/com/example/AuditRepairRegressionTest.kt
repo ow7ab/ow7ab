@@ -502,5 +502,94 @@ class AuditRepairRegressionTest {
         val updateMgrSrc = resolveRepoFile("app/src/main/java/com/example/util/UpdateManager.kt").readText(Charsets.UTF_8)
         assertTrue(updateMgrSrc.contains("ClipData.newUri("))
     }
+
+    @Test
+    fun `verifySystemManagerPassword authenticates active non-scoped managers and rejects invalid inputs`(): Unit = runBlocking {
+        val database = createInMemoryDb()
+        val dao = database.pmpDao()
+        val repo = PmpRepository(dao, database)
+
+        // Inactive admin must never verify
+        dao.insertUserAccount(
+            UserAccountEntity(
+                userCode = "USR-INACTIVE",
+                fullName = "Inactive Admin",
+                username = "inactive_admin",
+                pinOrPassword = "9999",
+                role = "المدير العام",
+                branch = "كل الفروع (السودان ومصر)",
+                permissions = "",
+                serverSyncToken = "SYNC-INA",
+                active = false
+            )
+        )
+
+        // Branch-scoped administrator must not authorize cluster-wide server wipe
+        dao.insertUserAccount(
+            UserAccountEntity(
+                userCode = "USR-BRANCH-ADM",
+                fullName = "Branch Supervisor",
+                username = "branch_admin",
+                pinOrPassword = "7777",
+                role = "مدير فرع بورتسودان",
+                branch = "بورتسودان",
+                permissions = "المبيعات,المخازن",
+                serverSyncToken = "SYNC-BRA",
+                active = true
+            )
+        )
+
+        // Active global System Manager
+        dao.insertUserAccount(
+            UserAccountEntity(
+                userCode = "USR-ADMIN",
+                fullName = "المدير العام",
+                username = "admin",
+                pinOrPassword = "1234",
+                role = "مدير النظام",
+                branch = "كل الفروع (السودان ومصر)",
+                permissions = "",
+                serverSyncToken = "SYNC-ADM",
+                active = true
+            )
+        )
+
+        assertTrue(repo.verifySystemManagerPassword("   ").isFailure)
+        assertTrue(repo.verifySystemManagerPassword("9999").isFailure)
+        assertTrue(repo.verifySystemManagerPassword("7777").isFailure)
+        assertTrue(repo.verifySystemManagerPassword("wrong_pass").isFailure)
+
+        // Arabic-Indic numerals must verify and upgrade plaintext to PBKDF2 transparently
+        val okRes = repo.verifySystemManagerPassword("١٢٣٤")
+        assertTrue("Active system manager PIN with Arabic numerals should verify", okRes.isSuccess)
+        assertEquals("USR-ADMIN", okRes.getOrThrow().userCode)
+        assertTrue(okRes.getOrThrow().pinOrPassword.startsWith("pbkdf2\$sha256\$"))
+    }
+
+    @Test
+    fun `server wipe dialog, cloud wipe auth guards, and parallel sync optimizations are enforced`() {
+        val wipeDialogSrc = resolveRepoFile("app/src/main/java/com/example/ui/components/TransactionDiagnosticsDialog.kt").readText(Charsets.UTF_8)
+        assertTrue(wipeDialogSrc.contains("var isProcessing by remember"))
+        assertTrue(wipeDialogSrc.contains("isPassword = true"))
+        assertTrue(wipeDialogSrc.contains("verticalScroll(rememberScrollState())"))
+        assertTrue(wipeDialogSrc.contains("testTag(\"server_wipe_error_banner\")"))
+
+        val cloudErp = resolveRepoFile("app/src/main/java/com/example/data/remote/CloudErpSyncRepository.kt").readText(Charsets.UTF_8)
+        val wipeStart = cloudErp.indexOf("suspend fun wipeAllServerClusterDataAndResetFresh(")
+        assertTrue(wipeStart >= 0)
+        val wipeSlice = cloudErp.substring(wipeStart, minOf(cloudErp.length, wipeStart + 5000))
+        assertTrue("wipe must require ADMIN role on server", wipeSlice.contains("memberAccess.roleKey != \"ADMIN\""))
+        assertTrue("wipe must read/write via Source.SERVER", wipeSlice.contains("get(Source.SERVER)"))
+        assertFalse("wipe must not write illegal root system_metadata", wipeSlice.contains("firestore.collection(\"system_metadata\")"))
+        assertFalse("wipe must not delete immutable movements collection", wipeSlice.contains("\"movements\","))
+        assertFalse("wipe must not delete immutable transfers collection", wipeSlice.contains("\"transfers\","))
+        assertFalse("wipe must not delete immutable audit_logs collection", wipeSlice.contains("\"audit_logs\","))
+
+        val vmSrc = resolveRepoFile("app/src/main/java/com/example/ui/viewmodel/PmpViewModel.kt").readText(Charsets.UTF_8)
+        assertTrue(vmSrc.contains("private var manualSyncJob: Job? = null"))
+        assertTrue(vmSrc.contains("pullAndMergeUsersFirst = true"))
+        assertTrue(vmSrc.contains("manualSyncJob?.cancel()"))
+    }
 }
+
 
