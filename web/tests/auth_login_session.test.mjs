@@ -355,4 +355,13 @@ test('Scenarios 9, 14, 15 & Security: No mandatory Google gate, Google is second
     erpDataService.includes("where('branch', '==', memberAccess.branch)"),
     'ErpDataService must support branch-scoped queries for branch-restricted members'
   );
+  assert.equal(
+    erpDataService.includes('ReturnType<typeof getDocsFromServer>'),
+    false,
+    'ErpDataService must not use unparameterized ReturnType<typeof getDocsFromServer> (resolves to unknown under strict TS)'
+  );
+  assert.ok(
+    erpDataService.includes('QuerySnapshot<DocumentData>'),
+    'ErpDataService must explicitly type QuerySnapshot<DocumentData> for strict TypeScript builds'
+  );
 });

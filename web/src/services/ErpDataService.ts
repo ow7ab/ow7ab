@@ -25,6 +25,10 @@ import {
   serverTimestamp,
   where,
   writeBatch,
+  DocumentData,
+  DocumentSnapshot,
+  Query,
+  QuerySnapshot,
   Unsubscribe
 } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
@@ -744,7 +748,7 @@ class ErpDataServiceImpl {
       this.ensureTombstoneSubscription();
       this.ensureSyncNetworkListeners();
 
-      const targetQuery =
+      const targetQuery: Query<DocumentData> =
         branchScoped && !memberAccess.isGlobalBranch && memberAccess.branch
           ? query(primaryColRef, where('branch', '==', memberAccess.branch))
           : primaryColRef;
@@ -752,7 +756,7 @@ class ErpDataServiceImpl {
       unsubPrimary = onSnapshot(
         targetQuery,
         { includeMetadataChanges: true },
-        (snap) => {
+        (snap: QuerySnapshot<DocumentData>) => {
           const rawList: T[] = [];
           snap.forEach((docSnap) => {
             rawList.push(normalizeDocData<T>(docSnap.id, docSnap.data()));
@@ -776,7 +780,7 @@ class ErpDataServiceImpl {
           this.emitUnifiedSyncSnapshot();
           refilterAndEmit();
         },
-        (err) => {
+        (err: Error) => {
           const colKey = String(collectionName);
           const path = this.collectionPath(collectionName, PRIMARY_CLUSTER);
           const msg = String((err as any)?.code || (err as any)?.message || '');
@@ -853,7 +857,7 @@ class ErpDataServiceImpl {
       unsubMember = onSnapshot(
         memberRef,
         { includeMetadataChanges: true },
-        (memberSnap) => {
+        (memberSnap: DocumentSnapshot<DocumentData>) => {
           if (disposed || attachedUid !== uid) return;
           if (memberSnap.metadata.hasPendingWrites) {
             return;
@@ -898,7 +902,7 @@ class ErpDataServiceImpl {
           activeMemberAccess = parsed;
           attachCollectionListener(uid, parsed);
         },
-        (err) => {
+        (err: Error) => {
           const code = String((err as any)?.code || '').toLowerCase();
           if (code.includes('permission-denied')) {
             activeMemberAccess = null;
@@ -965,7 +969,7 @@ class ErpDataServiceImpl {
     const path = this.collectionPath(collectionName, targetCluster);
     const colRef = collection(firestore, path);
     const fbUser = auth.currentUser;
-    const mapSnap = (snap: Awaited<ReturnType<typeof getDocsFromServer>>): T[] => {
+    const mapSnap = (snap: QuerySnapshot<DocumentData>): T[] => {
       const items: T[] = [];
       snap.forEach((d) => {
         const normalized = normalizeDocData<T>(d.id, d.data());

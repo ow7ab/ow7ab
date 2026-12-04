@@ -145,6 +145,14 @@ android.defaultConfig.apply {
     resValue("string", "default_web_client_id", resolvedDefaultWebClientId)
   }
   if (!hasGoogleServicesJson) {
+    listOf("Debug", "Release").forEach { variantName ->
+      layout.buildDirectory
+          .file("generated/res/process${variantName}GoogleServices/values/values.xml")
+          .get()
+          .asFile
+          .takeIf { it.isFile }
+          ?.delete()
+    }
     resValue("string", "project_id", "gen-lang-client-0220128746")
     resValue("string", "gcm_defaultSenderId", "675531579375")
     resValue("string", "google_storage_bucket", "gen-lang-client-0220128746.firebasestorage.app")
@@ -165,6 +173,14 @@ secrets {
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
+
+if (!hasGoogleServicesJson) {
+  tasks.configureEach {
+    if (name.endsWith("GoogleServices")) {
+      enabled = false
+    }
+  }
+}
 
 // Automatically sync official PMP drawable brand assets into public/assets for the official website
 runCatching {
