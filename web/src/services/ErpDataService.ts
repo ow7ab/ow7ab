@@ -399,6 +399,54 @@ const APPEND_ONLY_IMMUTABLE_COLLECTIONS = new Set([
   'invoice_payments'
 ]);
 
+export interface ClusterMemberAccess {
+  exists: boolean;
+  active: boolean;
+  roleKey: string;
+  branch: string;
+  isGlobalBranch: boolean;
+  hasPendingWrites: boolean;
+  isAuthorized: boolean;
+}
+
+export function isGlobalBranchScope(rawBranch?: string | null): boolean {
+  const cleaned = (rawBranch || '').trim();
+  if (!cleaned) return true;
+  const upper = cleaned.toUpperCase();
+  return (
+    upper === 'ALL' ||
+    cleaned === 'الكل' ||
+    cleaned === 'الإدارة العامة' ||
+    cleaned === 'جميع الفروع' ||
+    cleaned === 'كل الفروع' ||
+    cleaned === 'كل الفروع (السودان ومصر)' ||
+    cleaned === 'السودان ومصر'
+  );
+}
+
+export function parseClusterMemberAccess(
+  data: Record<string, any> | null,
+  exists: boolean,
+  hasPendingWrites: boolean
+): ClusterMemberAccess {
+  const roleKey = data && typeof data.roleKey === 'string' ? data.roleKey.trim() : '';
+  const branch = data && typeof data.branch === 'string' ? data.branch.trim() : '';
+  const active = Boolean(data && data.active === true);
+  const isGlobalBranch = roleKey === 'ADMIN' || isGlobalBranchScope(branch);
+  const isAuthorized = Boolean(
+    exists && !hasPendingWrites && active && roleKey.length > 0 && roleKey !== 'NONE'
+  );
+  return {
+    exists,
+    active,
+    roleKey,
+    branch,
+    isGlobalBranch,
+    hasPendingWrites,
+    isAuthorized
+  };
+}
+
 class ErpDataServiceImpl {
   private currentCluster: string = PRIMARY_CLUSTER;
 
@@ -626,8 +674,12 @@ class ErpDataServiceImpl {
     let hasReceivedSnapshot = false;
     let disposed = false;
     let unsubPrimary: Unsubscribe | null = null;
+    let unsubMember: Unsubscribe | null = null;
     let fallbackUnsub: Unsubscribe | null = null;
     let attachedUid: string | null = null;
+    let attachedRoleKey: string | null = null;
+    let attachedBranch: string | null = null;
+    let activeMemberAccess: ClusterMemberAccess | null = null;
 
     const refilterAndEmit = () => {
       if (!hasReceivedSnapshot || disposed) return;
@@ -639,7 +691,7 @@ class ErpDataServiceImpl {
 
     this.activeCollectionRefreshers.add(refilterAndEmit);
 
-    const detachSnapshot = () => {
+    const detachCollectionOnly = () => {
       if (unsubPrimary) {
         unsubPrimary();
         unsubPrimary = null;
@@ -648,17 +700,57 @@ class ErpDataServiceImpl {
         fallbackUnsub();
         fallbackUnsub = null;
       }
-      attachedUid = null;
+      attachedRoleKey = null;
+      attachedBranch = null;
     };
 
-    const attachSnapshot = (uid: string) => {
-      if (disposed || attachedUid === uid) return;
-      detachSnapshot();
-      attachedUid = uid;
+    const detachAll = () => {
+      detachCollectionOnly();
+      if (unsubMember) {
+        unsubMember();
+        unsubMember = null;
+      }
+      attachedUid = null;
+      activeMemberAccess = null;
+    };
+
+    const markPendingMembershipStatus = (statusMsg: string) => {
+      const colKey = String(collectionName);
+      const prevMeta = this.syncMetaByCollection.get(colKey);
+      this.syncMetaByCollection.set(colKey, {
+        collectionName: colKey,
+        hasPendingWrites: false,
+        fromCache: true,
+        docCount: prevMeta?.docCount ?? latestRawItems.length,
+        lastServerAckAt: prevMeta?.lastServerAckAt ?? 0,
+        lastError: statusMsg
+      });
+      this.emitUnifiedSyncSnapshot();
+    };
+
+    const attachCollectionListener = (uid: string, memberAccess: ClusterMemberAccess, branchScoped = false) => {
+      if (disposed || attachedUid !== uid) return;
+      if (
+        !branchScoped &&
+        unsubPrimary &&
+        attachedRoleKey === memberAccess.roleKey &&
+        attachedBranch === memberAccess.branch
+      ) {
+        return;
+      }
+      detachCollectionOnly();
+      attachedRoleKey = memberAccess.roleKey;
+      attachedBranch = memberAccess.branch;
       this.ensureTombstoneSubscription();
       this.ensureSyncNetworkListeners();
+
+      const targetQuery =
+        branchScoped && !memberAccess.isGlobalBranch && memberAccess.branch
+          ? query(primaryColRef, where('branch', '==', memberAccess.branch))
+          : primaryColRef;
+
       unsubPrimary = onSnapshot(
-        primaryColRef,
+        targetQuery,
         { includeMetadataChanges: true },
         (snap) => {
           const rawList: T[] = [];
@@ -688,12 +780,51 @@ class ErpDataServiceImpl {
           const colKey = String(collectionName);
           const path = this.collectionPath(collectionName, PRIMARY_CLUSTER);
           const msg = String((err as any)?.code || (err as any)?.message || '');
-          if (collectionName === 'lab_formulations' && msg.toLowerCase().includes('permission')) {
+          const isPermDenied = msg.toLowerCase().includes('permission');
+
+          if (isPermDenied && !branchScoped && !memberAccess.isGlobalBranch && memberAccess.branch) {
+            attachCollectionListener(uid, memberAccess, true);
+            return;
+          }
+
+          if (collectionName === 'lab_formulations' && isPermDenied) {
             if (!fallbackUnsub && !disposed) {
               fallbackUnsub = this.subscribeToCollection<T>('lab_formula_summaries', onData, onError);
             }
             return;
           }
+
+          if (isPermDenied) {
+            void this.resolveMemberAccess(uid, PRIMARY_CLUSTER, true).then((serverAccess) => {
+              if (disposed || attachedUid !== uid) return;
+              if (!serverAccess.isAuthorized) {
+                activeMemberAccess = serverAccess;
+                detachCollectionOnly();
+                markPendingMembershipStatus(
+                  serverAccess.exists
+                    ? 'عضوية الحساب مسجلة ولكنها غير مفعلة حالياً'
+                    : 'بانتظار اعتماد وتفعيل عضوية الحساب في السيرفر (cluster_members)'
+                );
+                return;
+              }
+              this.syncFailedCount += 1;
+              const prevMeta = this.syncMetaByCollection.get(colKey);
+              this.syncMetaByCollection.set(colKey, {
+                collectionName: colKey,
+                hasPendingWrites: prevMeta?.hasPendingWrites ?? false,
+                fromCache: true,
+                docCount: prevMeta?.docCount ?? 0,
+                lastServerAckAt: prevMeta?.lastServerAckAt ?? 0,
+                lastError: sanitizeCloudMessage(err)
+              });
+              this.emitUnifiedSyncSnapshot();
+              CloudErrorLogger.recordError(`SUBSCRIBE_${String(collectionName).toUpperCase()}`, path, err);
+              console.error(`Firestore subscription error on [${collectionName}]:`, sanitizeCloudMessage(err));
+              if (onError) onError(err);
+            });
+            return;
+          }
+
           this.syncFailedCount += 1;
           const prevMeta = this.syncMetaByCollection.get(colKey);
           this.syncMetaByCollection.set(colKey, {
@@ -712,16 +843,84 @@ class ErpDataServiceImpl {
       );
     };
 
-    if (auth.currentUser?.uid) {
-      attachSnapshot(auth.currentUser.uid);
+    const attachMembershipGate = (uid: string) => {
+      if (disposed || attachedUid === uid) return;
+      detachAll();
+      attachedUid = uid;
+      const cleanUid = safeId(uid, uid);
+      const memberRef = doc(firestore, `erp_clusters/${PRIMARY_CLUSTER}/cluster_members`, cleanUid);
+
+      unsubMember = onSnapshot(
+        memberRef,
+        { includeMetadataChanges: true },
+        (memberSnap) => {
+          if (disposed || attachedUid !== uid) return;
+          if (memberSnap.metadata.hasPendingWrites) {
+            return;
+          }
+          const parsed = parseClusterMemberAccess(
+            memberSnap.exists() ? memberSnap.data() || {} : null,
+            memberSnap.exists(),
+            false
+          );
+          if (!parsed.isAuthorized) {
+            activeMemberAccess = parsed;
+            this.confirmedMemberKeys.delete(`${PRIMARY_CLUSTER}:${cleanUid}`);
+            detachCollectionOnly();
+            markPendingMembershipStatus(
+              parsed.exists
+                ? 'عضوية الحساب مسجلة ولكنها غير مفعلة حالياً'
+                : 'بانتظار اعتماد وتفعيل عضوية الحساب في السيرفر (cluster_members)'
+            );
+            return;
+          }
+
+          if (memberSnap.metadata.fromCache && activeMemberAccess?.isAuthorized !== true) {
+            void this.resolveMemberAccess(uid, PRIMARY_CLUSTER, true).then((serverAccess) => {
+              if (disposed || attachedUid !== uid) return;
+              if (!serverAccess.isAuthorized) {
+                activeMemberAccess = serverAccess;
+                detachCollectionOnly();
+                markPendingMembershipStatus(
+                  serverAccess.exists
+                    ? 'عضوية الحساب مسجلة ولكنها غير مفعلة حالياً'
+                    : 'بانتظار اعتماد وتفعيل عضوية الحساب في السيرفر (cluster_members)'
+                );
+              } else {
+                activeMemberAccess = serverAccess;
+                attachCollectionListener(uid, serverAccess);
+              }
+            });
+            return;
+          }
+
+          this.confirmedMemberKeys.add(`${PRIMARY_CLUSTER}:${cleanUid}`);
+          activeMemberAccess = parsed;
+          attachCollectionListener(uid, parsed);
+        },
+        (err) => {
+          const code = String((err as any)?.code || '').toLowerCase();
+          if (code.includes('permission-denied')) {
+            activeMemberAccess = null;
+            this.confirmedMemberKeys.delete(`${PRIMARY_CLUSTER}:${cleanUid}`);
+            detachCollectionOnly();
+            markPendingMembershipStatus('بانتظار اعتماد وتفعيل عضوية الحساب في السيرفر (cluster_members)');
+          }
+        }
+      );
+    };
+
+    const initialUser = auth.currentUser;
+    if (initialUser?.uid && !initialUser.isAnonymous) {
+      attachMembershipGate(initialUser.uid);
     }
 
     const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
       if (disposed) return;
-      if (fbUser?.uid) {
-        attachSnapshot(fbUser.uid);
+      if (fbUser?.uid && !fbUser.isAnonymous) {
+        attachMembershipGate(fbUser.uid);
       } else {
-        detachSnapshot();
+        detachAll();
       }
     });
 
@@ -729,7 +928,7 @@ class ErpDataServiceImpl {
       disposed = true;
       unsubAuth();
       this.activeCollectionRefreshers.delete(refilterAndEmit);
-      detachSnapshot();
+      detachAll();
     };
   }
 
@@ -737,7 +936,12 @@ class ErpDataServiceImpl {
    * Subscribes to tombstones and cluster epoch changes in `/erp_clusters/PMP-ERP-MAIN-CLUSTER`.
    */
   subscribeTombstonesAndEpoch(): Unsubscribe {
-    this.ensureTombstoneSubscription();
+    const fbUser = auth.currentUser;
+    if (fbUser && !fbUser.isAnonymous) {
+      void this.hasActiveClusterMembership(fbUser.uid, PRIMARY_CLUSTER).then((active) => {
+        if (active) this.ensureTombstoneSubscription();
+      });
+    }
     return () => {
       if (this.activeCollectionRefreshers.size === 0) {
         this.tombstoneUnsub?.();
@@ -751,17 +955,17 @@ class ErpDataServiceImpl {
   /**
    * Fetches all documents once directly from the Firestore server (bypasses stale offline cache)
    * and strictly filters out tombstoned & pre-epoch records.
+   * Supports automatic branch-scoped query fallback when a branch-restricted user receives PERMISSION_DENIED on the full collection.
    */
   async fetchCollectionOnce<T = any>(
     collectionName: ErpCollectionName | string,
     clusterOverride?: string
   ): Promise<T[]> {
-    this.ensureTombstoneSubscription();
     const targetCluster = clusterOverride || PRIMARY_CLUSTER;
     const path = this.collectionPath(collectionName, targetCluster);
     const colRef = collection(firestore, path);
-    try {
-      const snap = await getDocsFromServer(colRef);
+    const fbUser = auth.currentUser;
+    const mapSnap = (snap: Awaited<ReturnType<typeof getDocsFromServer>>): T[] => {
       const items: T[] = [];
       snap.forEach((d) => {
         const normalized = normalizeDocData<T>(d.id, d.data());
@@ -770,7 +974,27 @@ class ErpDataServiceImpl {
         }
       });
       return deduplicateCollectionRecords<T>(collectionName, items);
-    } catch (err) {
+    };
+
+    try {
+      const snap = await getDocsFromServer(colRef);
+      this.ensureTombstoneSubscription();
+      return mapSnap(snap);
+    } catch (err: any) {
+      const msg = String(err?.code || err?.message || '').toLowerCase();
+      if (msg.includes('permission') && fbUser?.uid && !fbUser.isAnonymous) {
+        const memberAccess = await this.resolveMemberAccess(fbUser.uid, targetCluster, true);
+        if (memberAccess.isAuthorized && !memberAccess.isGlobalBranch && memberAccess.branch) {
+          try {
+            const branchSnap = await getDocsFromServer(query(colRef, where('branch', '==', memberAccess.branch)));
+            this.ensureTombstoneSubscription();
+            return mapSnap(branchSnap);
+          } catch (branchErr) {
+            CloudErrorLogger.recordError(`FETCH_${String(collectionName).toUpperCase()}`, path, branchErr);
+            throw branchErr;
+          }
+        }
+      }
       CloudErrorLogger.recordError(`FETCH_${String(collectionName).toUpperCase()}`, path, err);
       throw err;
     }
@@ -1265,22 +1489,60 @@ class ErpDataServiceImpl {
     this.writePreAuthAuditQueue(queue);
   }
 
+  async resolveMemberAccess(
+    uid: string,
+    cluster: string,
+    requireServer = false
+  ): Promise<ClusterMemberAccess> {
+    const cleanUid = safeId(uid, uid);
+    const cacheKey = `${cluster}:${cleanUid}`;
+    const memberRef = doc(firestore, `erp_clusters/${cluster}/cluster_members`, cleanUid);
+    const emptyAccess = parseClusterMemberAccess(null, false, false);
+    try {
+      const serverSnap = await getDocFromServer(memberRef);
+      const parsed = parseClusterMemberAccess(
+        serverSnap.exists() ? serverSnap.data() || {} : null,
+        serverSnap.exists(),
+        serverSnap.metadata.hasPendingWrites
+      );
+      if (parsed.isAuthorized) {
+        this.confirmedMemberKeys.add(cacheKey);
+      } else {
+        this.confirmedMemberKeys.delete(cacheKey);
+      }
+      return parsed;
+    } catch (serverErr: any) {
+      const code = String(serverErr?.code || '').toLowerCase();
+      if (requireServer || code.includes('permission-denied') || code.includes('unauthenticated')) {
+        this.confirmedMemberKeys.delete(cacheKey);
+        return emptyAccess;
+      }
+      try {
+        const cachedSnap = await getDoc(memberRef);
+        const parsed = parseClusterMemberAccess(
+          cachedSnap.exists() ? cachedSnap.data() || {} : null,
+          cachedSnap.exists(),
+          cachedSnap.metadata.hasPendingWrites
+        );
+        if (parsed.isAuthorized) {
+          this.confirmedMemberKeys.add(cacheKey);
+        } else {
+          this.confirmedMemberKeys.delete(cacheKey);
+        }
+        return parsed;
+      } catch {
+        this.confirmedMemberKeys.delete(cacheKey);
+        return emptyAccess;
+      }
+    }
+  }
+
   private async hasActiveClusterMembership(uid: string, cluster: string): Promise<boolean> {
     const cleanUid = safeId(uid, uid);
     const cacheKey = `${cluster}:${cleanUid}`;
     if (this.confirmedMemberKeys.has(cacheKey)) return true;
-    try {
-      const memberRef = doc(firestore, `erp_clusters/${cluster}/cluster_members`, cleanUid);
-      const snap = await getDocFromServer(memberRef).catch(() => getDoc(memberRef));
-      const data = snap.exists() ? snap.data() || {} : null;
-      const isActive = Boolean(data && data.active === true && typeof data.roleKey === 'string' && data.roleKey !== 'NONE');
-      if (isActive) {
-        this.confirmedMemberKeys.add(cacheKey);
-      }
-      return isActive;
-    } catch {
-      return false;
-    }
+    const access = await this.resolveMemberAccess(cleanUid, cluster, false);
+    return access.isAuthorized;
   }
 
   /**
@@ -1366,7 +1628,8 @@ class ErpDataServiceImpl {
     const cluster = clusterOverride || PRIMARY_CLUSTER;
     const start = performance.now();
     const counts: Record<string, number> = {};
-    if (!auth.currentUser) {
+    const fbUser = auth.currentUser;
+    if (!fbUser || fbUser.isAnonymous) {
       return {
         clusterCode: cluster,
         ok: false,
@@ -1376,6 +1639,19 @@ class ErpDataServiceImpl {
       };
     }
     try {
+      const memberAccess = await this.resolveMemberAccess(fbUser.uid, cluster, true);
+      if (!memberAccess.isAuthorized) {
+        return {
+          clusterCode: cluster,
+          ok: false,
+          latencyMs: Math.round(performance.now() - start),
+          counts,
+          error: memberAccess.exists
+            ? 'عضوية الحساب مسجلة ولكنها غير مفعلة حالياً في السيرفر (cluster_members).'
+            : 'بانتظار اعتماد وتفعيل عضوية الحساب في السيرفر (cluster_members).'
+        };
+      }
+
       const coreCollections: ErpCollectionName[] = [
         'cashboxes',
         'movements',

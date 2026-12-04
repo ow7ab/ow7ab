@@ -51,6 +51,7 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
     private var serverHealthJob: Job? = null
     @Volatile
     private var lastHealthCheckAtMs: Long = 0L
+    private val healthCheckLock = Any()
 
     private val _cloudLinkedAccounts = MutableStateFlow<List<LinkedAccountModel>>(emptyList())
     val cloudLinkedAccounts: StateFlow<List<LinkedAccountModel>> = _cloudLinkedAccounts.asStateFlow()
@@ -3979,7 +3980,7 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                     .collect {
                         if (!initialSyncCompleted) {
                             val refreshedAccess = withContext(Dispatchers.IO) {
-                                cloudErpSyncRepo.resolveClusterMemberAccess(serverClusterCode.value, fbUser.uid)
+                                cloudErpSyncRepo.resolveClusterMemberAccess(serverClusterCode.value, fbUser.uid, requireServer = true)
                             }
                             if (refreshedAccess.isAuthorized) {
                                 runInitialSyncOnceIfAuthorized(refreshedAccess)
@@ -4041,21 +4042,26 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun checkServerHealthThrottled(minIntervalMs: Long = 5_000L, force: Boolean = false) {
-        val now = System.currentTimeMillis()
-        if (!force && (serverHealthJob?.isActive == true || (now - lastHealthCheckAtMs) < minIntervalMs)) {
-            return
-        }
-        if (force) {
-            serverHealthJob?.cancel()
-        }
-        lastHealthCheckAtMs = now
-        serverHealthJob = viewModelScope.launch(Dispatchers.IO) {
-            val report = cloudErpSyncRepo.checkServerHealth(serverClusterCode.value)
-            _serverHealthReport.value = report
-            if (report.isOnline) {
-                _cloudSyncState.value = "سيرفر Google Cloud متصل ونشط • استجابة ${report.responseTimeMs}ms"
-            } else {
-                _cloudSyncState.value = report.message
+        synchronized(healthCheckLock) {
+            val now = System.currentTimeMillis()
+            if (!force && (serverHealthJob?.isActive == true || (now - lastHealthCheckAtMs) < minIntervalMs)) {
+                return
+            }
+            if (force && serverHealthJob?.isActive == true && (now - lastHealthCheckAtMs) < 1_000L) {
+                return
+            }
+            if (force) {
+                serverHealthJob?.cancel()
+            }
+            lastHealthCheckAtMs = now
+            serverHealthJob = viewModelScope.launch(Dispatchers.IO) {
+                val report = cloudErpSyncRepo.checkServerHealth(serverClusterCode.value)
+                _serverHealthReport.value = report
+                if (report.isOnline) {
+                    _cloudSyncState.value = "سيرفر Google Cloud متصل ونشط • استجابة ${report.responseTimeMs}ms"
+                } else {
+                    _cloudSyncState.value = report.message
+                }
             }
         }
     }

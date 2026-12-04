@@ -1,6 +1,7 @@
 package com.example.util
 
 import android.app.PendingIntent
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -2738,6 +2739,7 @@ class UpdateManager(private val context: Context) {
 
         val viewIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(apkUri, "application/vnd.android.package-archive")
+            clipData = ClipData.newUri(appContext.contentResolver, "PMP PAINTS Update APK", apkUri)
             putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             if (activityContext !is android.app.Activity) {

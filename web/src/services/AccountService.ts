@@ -672,8 +672,22 @@ export const AccountService = {
     const memberRef = doc(firestore, `erp_clusters/${cluster}/cluster_members`, cleanUid);
 
     try {
-      const existing = await getDocFromServer(memberRef).catch(() => getDoc(memberRef));
-      const existingData = existing.exists() ? existing.data() || {} : null;
+      let existingData: Record<string, any> | null = null;
+      try {
+        const serverExisting = await getDocFromServer(memberRef);
+        if (serverExisting.exists() && !serverExisting.metadata.hasPendingWrites) {
+          existingData = serverExisting.data() || {};
+        }
+      } catch (serverErr: any) {
+        const errCode = String(serverErr?.code || '').toLowerCase();
+        if (!errCode.includes('permission-denied') && !errCode.includes('unauthenticated')) {
+          const cachedExisting = await getDoc(memberRef).catch(() => null);
+          if (cachedExisting && cachedExisting.exists() && !cachedExisting.metadata.hasPendingWrites) {
+            existingData = cachedExisting.data() || {};
+          }
+        }
+      }
+
       if (existingData) {
         // Do not blindly overwrite active membership if it already belongs to this user
         const existingCode = String(existingData.userCode || '').trim();
@@ -714,38 +728,26 @@ export const AccountService = {
         return;
       }
 
-      if (account && !existingData && isEmailVerified && verifiedFbEmail === (account.phoneOrEmail || '').trim().toLowerCase()) {
-        const tier = resolveCanonicalRbacTier(account);
-        if (tier !== 'ADMIN') {
-          await setDoc(memberRef, {
-            uid: cleanUid,
-            userCode: account.userCode || `USR-${cleanUid.slice(0, 6).toUpperCase()}`,
-            roleKey: tier,
-            branch: normalizeRbacBranch(account.branch),
-            permissions: account.permissions || 'صلاحية العرض',
-            active: account.active !== false,
-            updatedAt: Date.now()
-          }, { merge: true });
-        }
-        return;
-      }
-
       if (!existingData && email.includes('@') && isEmailVerified) {
         const emailKey = buildEmailDirectoryKey(email);
-        const dirSnap = await getDoc(doc(firestore, `erp_clusters/${cluster}/email_directory`, emailKey)).catch(() => null);
+        const dirRef = doc(firestore, `erp_clusters/${cluster}/email_directory`, emailKey);
+        const dirSnap = await getDocFromServer(dirRef).catch(() => getDoc(dirRef)).catch(() => null);
         if (dirSnap && dirSnap.exists()) {
           const d = dirSnap.data() || {};
-          await setDoc(memberRef, {
-            uid: cleanUid,
-            emailKey,
-            userCode: d.userCode || `USR-${cleanUid.slice(0, 6).toUpperCase()}`,
-            roleKey: d.roleKey || 'EMPLOYEE',
-            branch: normalizeRbacBranch(d.branch),
-            permissions: d.permissions ?? 'صلاحية العرض',
-            active: d.active !== false,
-            updatedAt: Date.now()
-          }, { merge: true });
-          return;
+          if (d.active === true && typeof d.roleKey === 'string' && d.roleKey.trim() !== '' && d.roleKey !== 'NONE') {
+            const payload: Record<string, any> = {
+              uid: cleanUid,
+              emailKey,
+              roleKey: String(d.roleKey).trim(),
+              active: true,
+              updatedAt: Date.now()
+            };
+            if (typeof d.userCode === 'string') payload.userCode = d.userCode;
+            if (typeof d.branch === 'string') payload.branch = d.branch;
+            if (typeof d.permissions === 'string') payload.permissions = d.permissions;
+            await setDoc(memberRef, payload, { merge: true });
+            return;
+          }
         }
       }
     } catch (err) {

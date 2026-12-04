@@ -63,10 +63,12 @@ data class ClusterMemberAccess(
     val roleKey: String? = null,
     val branch: String = "",
     val userCode: String = "",
-    val isGlobalBranch: Boolean = false
+    val isGlobalBranch: Boolean = false,
+    val isFromCache: Boolean = false,
+    val hasPendingWrites: Boolean = false
 ) {
     val isAuthorized: Boolean
-        get() = exists && active && !roleKey.isNullOrBlank() && roleKey != "NONE"
+        get() = exists && active && !roleKey.isNullOrBlank() && roleKey != "NONE" && !hasPendingWrites
 }
 
 class CloudErpSyncRepository(
@@ -897,6 +899,8 @@ class CloudErpSyncRepository(
 
     private fun parseClusterMemberAccess(snap: com.google.firebase.firestore.DocumentSnapshot?): ClusterMemberAccess {
         if (snap == null || !snap.exists()) return ClusterMemberAccess()
+        val hasPending = runCatching { snap.metadata.hasPendingWrites() }.getOrDefault(false)
+        val fromCache = runCatching { snap.metadata.isFromCache() }.getOrDefault(false)
         val active = snap.getBoolean("active") == true
         val roleKey = snap.safeString("roleKey")
             ?.trim()
@@ -911,20 +915,38 @@ class CloudErpSyncRepository(
             roleKey = roleKey,
             branch = branch,
             userCode = userCode,
-            isGlobalBranch = isGlobal
+            isGlobalBranch = isGlobal,
+            isFromCache = fromCache,
+            hasPendingWrites = hasPending
         )
     }
 
     suspend fun resolveClusterMemberAccess(
         clusterCode: String,
-        uid: String
+        uid: String,
+        requireServer: Boolean = false
     ): ClusterMemberAccess = withContext(Dispatchers.IO) {
         val cleanCluster = safeId(clusterCode, DEFAULT_CLUSTER)
         val cleanUid = safeId(uid, uid)
         if (cleanUid.isBlank()) return@withContext ClusterMemberAccess()
         val ref = clusterRef(cleanCluster).collection("cluster_members").document(cleanUid)
-        val snap = runCatching { ref.get(Source.SERVER).await() }
-            .getOrElse { runCatching { ref.get().await() }.getOrNull() }
+        val serverResult = runCatching { ref.get(Source.SERVER).await() }
+        val snap = if (serverResult.isSuccess) {
+            serverResult.getOrNull()
+        } else if (!requireServer) {
+            val err = serverResult.exceptionOrNull() as? FirebaseFirestoreException
+            if (err?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                err?.code == FirebaseFirestoreException.Code.UNAUTHENTICATED
+            ) {
+                null
+            } else {
+                runCatching { ref.get().await() }.getOrNull()?.takeUnless {
+                    runCatching { it.metadata.hasPendingWrites() }.getOrDefault(false)
+                }
+            }
+        } else {
+            null
+        }
         parseClusterMemberAccess(snap)
     }
 
@@ -936,7 +958,8 @@ class CloudErpSyncRepository(
         clusterCode: String,
         account: UserAccountEntity?,
         fbUid: String?,
-        fbEmail: String? = null
+        fbEmail: String? = null,
+        requireServer: Boolean = false
     ): ClusterMemberAccess = withContext(Dispatchers.IO) {
         val currentUser = getOrEnsureActiveFirebaseUser() ?: return@withContext ClusterMemberAccess()
         if (currentUser.isAnonymous) return@withContext ClusterMemberAccess()
@@ -950,8 +973,24 @@ class CloudErpSyncRepository(
         val memberRef = cRef.collection("cluster_members").document(cleanUid)
 
         try {
-            val existing = runCatching { memberRef.get(Source.SERVER).await() }
-                .getOrElse { runCatching { memberRef.get().await() }.getOrNull() }
+            val serverMemberResult = runCatching { memberRef.get(Source.SERVER).await() }
+            if (serverMemberResult.isFailure && requireServer) {
+                return@withContext ClusterMemberAccess()
+            }
+            val existing = if (serverMemberResult.isSuccess) {
+                serverMemberResult.getOrNull()
+            } else {
+                val err = serverMemberResult.exceptionOrNull() as? FirebaseFirestoreException
+                if (err?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                    err?.code == FirebaseFirestoreException.Code.UNAUTHENTICATED
+                ) {
+                    null
+                } else {
+                    runCatching { memberRef.get().await() }.getOrNull()?.takeUnless {
+                        runCatching { it.metadata.hasPendingWrites() }.getOrDefault(false)
+                    }
+                }
+            }
             val existingAccess = parseClusterMemberAccess(existing)
             if (existingAccess.isAuthorized) {
                 return@withContext existingAccess
@@ -962,8 +1001,10 @@ class CloudErpSyncRepository(
                 ?: account?.phoneOrEmail.orEmpty()).trim().lowercase(Locale.ROOT)
 
             val ownerRef = cRef.collection("system_metadata").document("cluster_owner")
-            val ownerSnap = runCatching { ownerRef.get(Source.SERVER).await() }.getOrNull()
+            val ownerResult = runCatching { ownerRef.get(Source.SERVER).await() }
+            val ownerSnap = ownerResult.getOrNull()
             val ownerExists = ownerSnap != null && ownerSnap.exists()
+            val ownerConfirmedMissing = ownerResult.isSuccess && (ownerSnap == null || !ownerSnap.exists())
             val ownerUid = ownerSnap?.getString("ownerUid")?.trim().orEmpty()
 
             val isVerifiedBootstrapEmail = currentUser.isEmailVerified &&
@@ -977,7 +1018,7 @@ class CloudErpSyncRepository(
 
             val canBootstrapAdmin = isVerifiedBootstrapEmail ||
                 ownerUid == cleanUid ||
-                (!ownerExists && !existingAccess.exists && (matchesAdminAccount || resolvedEmail == "oaw7ab@gmail.com" || resolvedEmail == "admin@pmp-paints.com"))
+                (ownerConfirmedMissing && !existingAccess.exists && (matchesAdminAccount || resolvedEmail == "oaw7ab@gmail.com" || resolvedEmail == "admin@pmp-paints.com"))
 
             if (canBootstrapAdmin) {
                 val adminCode = account?.let { safeId(it.userCode, "USR-ADMIN") } ?: "USR-ADMIN"
@@ -994,14 +1035,16 @@ class CloudErpSyncRepository(
                     SetOptions.merge()
                 ).await()
                 if (!ownerExists) {
-                    ownerRef.set(
-                        mapOf(
-                            "ownerUid" to cleanUid,
-                            "userCode" to adminCode,
-                            "createdAt" to System.currentTimeMillis()
-                        ),
-                        SetOptions.merge()
-                    ).await()
+                    runCatching {
+                        ownerRef.set(
+                            mapOf(
+                                "ownerUid" to cleanUid,
+                                "userCode" to adminCode,
+                                "createdAt" to System.currentTimeMillis()
+                            ),
+                            SetOptions.merge()
+                        ).await()
+                    }
                 }
                 return@withContext ClusterMemberAccess(
                     exists = true,
@@ -1029,25 +1072,35 @@ class CloudErpSyncRepository(
                     if (isDirActive) {
                         val fallbackCode = account?.let { safeId(it.userCode, "USR-${it.id}") } ?: "EMP-${cleanUid.take(6)}"
                         val fallbackRoleKey = account?.let { resolveCanonicalRbacTier(it) } ?: "EMPLOYEE"
-                        val resolvedCode = dirSnap.safeString("userCode") ?: fallbackCode
+                        val dirUserCode = dirSnap.get("userCode") as? String
+                        val resolvedCode = dirUserCode ?: fallbackCode
                         val resolvedRole = (dirSnap.safeString("roleKey") ?: fallbackRoleKey)
                             .trim()
                             .uppercase(Locale.ROOT)
                             .takeIf { it in VALID_RBAC_ROLE_KEYS } ?: "EMPLOYEE"
-                        val resolvedBranch = normalizeRbacBranch(
-                            dirSnap.safeString("branch") ?: account?.branch?.ifBlank { "الخرطوم" } ?: "الخرطوم"
+                        // Copy email_directory branch/permissions verbatim when present to satisfy firestore.rules exact equality
+                        val dirBranch = dirSnap.get("branch") as? String
+                        val resolvedBranch = dirBranch ?: normalizeRbacBranch(
+                            account?.branch?.ifBlank { "الخرطوم" } ?: "الخرطوم"
                         )
-                        val resolvedPerms = dirSnap.safeString("permissions") ?: account?.permissions ?: "صلاحية العرض"
-                        val payload = mapOf(
-                            "uid" to cleanUid,
-                            "emailKey" to emailKey,
-                            "userCode" to resolvedCode,
-                            "roleKey" to resolvedRole,
-                            "branch" to resolvedBranch,
-                            "permissions" to resolvedPerms,
-                            "active" to true,
-                            "updatedAt" to System.currentTimeMillis()
-                        )
+                        val dirPerms = dirSnap.get("permissions") as? String
+                        val resolvedPerms = dirPerms ?: (account?.permissions ?: "صلاحية العرض")
+                        val payload = buildMap<String, Any> {
+                            put("uid", cleanUid)
+                            put("emailKey", emailKey)
+                            if (dirUserCode != null || !dirSnap.contains("userCode")) {
+                                put("userCode", resolvedCode)
+                            }
+                            put("roleKey", resolvedRole)
+                            if (dirBranch != null || !dirSnap.contains("branch")) {
+                                put("branch", resolvedBranch)
+                            }
+                            if (dirPerms != null || !dirSnap.contains("permissions")) {
+                                put("permissions", resolvedPerms)
+                            }
+                            put("active", true)
+                            put("updatedAt", System.currentTimeMillis())
+                        }
                         memberRef.set(payload, SetOptions.merge()).await()
                         return@withContext ClusterMemberAccess(
                             exists = true,
@@ -1063,15 +1116,16 @@ class CloudErpSyncRepository(
             existingAccess
         } catch (e: Exception) {
             Log.w(TAG, "Deferred/pending cluster member check for $cleanUid: ${e.message}")
-            parseClusterMemberAccess(runCatching { memberRef.get().await() }.getOrNull())
+            ClusterMemberAccess()
         }
     }
 
     suspend fun resolveClusterMemberRoleKey(
         clusterCode: String,
-        uid: String
+        uid: String,
+        requireServer: Boolean = false
     ): String? = withContext(Dispatchers.IO) {
-        val access = resolveClusterMemberAccess(clusterCode, uid)
+        val access = resolveClusterMemberAccess(clusterCode, uid, requireServer = requireServer)
         if (access.isAuthorized) access.roleKey else null
     }
 
@@ -3834,7 +3888,7 @@ class CloudErpSyncRepository(
             // 10d. Restore Factory Operations, Role Checklists, Seqaofa, In-Transit & Rewards
             val resolvedOpsDao = opsDaoOrNull()
             if (resolvedOpsDao != null) {
-                restoredCount += restoreFactoryOperationsFromCloud(cRef, resolvedOpsDao)
+                restoredCount += restoreFactoryOperationsFromCloud(cRef, resolvedOpsDao, memberAccess)
             }
 
             // Clean any residual duplicates across cashboxes, warehouses, transactions, and user accounts
@@ -5089,9 +5143,13 @@ class CloudErpSyncRepository(
         cRef: com.google.firebase.firestore.DocumentReference,
         colName: String,
         memberAccess: ClusterMemberAccess,
-        src: com.google.firebase.firestore.Source = com.google.firebase.firestore.Source.DEFAULT
+        src: com.google.firebase.firestore.Source = com.google.firebase.firestore.Source.DEFAULT,
+        preferBranchFirst: Boolean = false
     ): com.google.firebase.firestore.QuerySnapshot {
         val colRef = cRef.collection(colName)
+        if (preferBranchFirst && !memberAccess.isGlobalBranch && memberAccess.branch.isNotBlank()) {
+            return colRef.whereEqualTo("branch", memberAccess.branch).get(src).await()
+        }
         return try {
             colRef.get(src).await()
         } catch (e: FirebaseFirestoreException) {
@@ -5111,7 +5169,13 @@ class CloudErpSyncRepository(
         colName: String,
         src: com.google.firebase.firestore.Source,
         memberAccess: ClusterMemberAccess
-    ): Int = fetchCollectionQuerySnapshotBranchAware(cRef, colName, memberAccess, src).size()
+    ): Int = fetchCollectionQuerySnapshotBranchAware(
+        cRef = cRef,
+        colName = colName,
+        memberAccess = memberAccess,
+        src = src,
+        preferBranchFirst = false
+    ).size()
 
     /**
      * Performs a server diagnostics health check using Source.SERVER (no stale local cache)
@@ -5142,7 +5206,13 @@ class CloudErpSyncRepository(
         }
 
         try {
-            val memberAccess = ensureOwnClusterMemberRegistration(cleanCluster, null, fbUser.uid, fbUser.email)
+            val memberAccess = ensureOwnClusterMemberRegistration(
+                clusterCode = cleanCluster,
+                account = null,
+                fbUid = fbUser.uid,
+                fbEmail = fbUser.email,
+                requireServer = true
+            )
             if (!memberAccess.isAuthorized) {
                 val latency = System.currentTimeMillis() - start
                 val pendingMsg = if (!memberAccess.exists) {
@@ -5196,6 +5266,33 @@ class CloudErpSyncRepository(
             )
         } catch (e: Exception) {
             val latency = System.currentTimeMillis() - start
+            val fsEx = e as? FirebaseFirestoreException
+            if (fsEx?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                val confirmedAccess = runCatching {
+                    resolveClusterMemberAccess(cleanCluster, fbUser.uid, requireServer = true)
+                }.getOrNull()
+                if (confirmedAccess == null || !confirmedAccess.isAuthorized) {
+                    val pendingMsg = if (confirmedAccess == null || !confirmedAccess.exists) {
+                        "بانتظار اعتماد وتفعيل عضوية الحساب في السيرفر (cluster_members)"
+                    } else {
+                        "عضوية الحساب مسجلة على السيرفر ولكنها غير مفعلة حالياً"
+                    }
+                    return@withContext ServerHealthReport(
+                        isOnline = false,
+                        endpoint = endpointUrl,
+                        projectId = projectId,
+                        databaseId = databaseId,
+                        clusterCode = cleanCluster,
+                        responseTimeMs = latency,
+                        cloudInvoicesCount = 0,
+                        cloudMovementsCount = 0,
+                        cloudCustomersCount = 0,
+                        cloudUsersCount = 0,
+                        cloudProductsCount = 0,
+                        message = pendingMsg
+                    )
+                }
+            }
             val entry = recordStructuredError("SERVER_HEALTH_CHECK", "erp_clusters/$cleanCluster", e)
             Log.e(TAG, "Server health check failed: ${entry.sanitizedMessage}", e)
             ServerHealthReport(
@@ -5685,11 +5782,19 @@ class CloudErpSyncRepository(
 
     private suspend fun restoreFactoryOperationsFromCloud(
         cRef: com.google.firebase.firestore.DocumentReference,
-        opsDao: OperationsDao
+        opsDao: OperationsDao,
+        memberAccess: ClusterMemberAccess? = null
     ): Int {
         var restored = 0
+        suspend fun fetchOps(colName: String, preferBranchFirst: Boolean = false): com.google.firebase.firestore.QuerySnapshot {
+            return if (memberAccess != null) {
+                fetchCollectionQuerySnapshotBranchAware(cRef, colName, memberAccess, preferBranchFirst = preferBranchFirst)
+            } else {
+                cRef.collection(colName).get().await()
+            }
+        }
         runCatching {
-            val logs = cRef.collection("shift_production_logs").get().await().documents.mapNotNull { doc ->
+            val logs = fetchOps("shift_production_logs", preferBranchFirst = true).documents.mapNotNull { doc ->
                 val uuid = doc.getString("syncUuid") ?: doc.id
                 ShiftProductionLogEntity(
                     id = doc.safeLong("id") ?: 0L,
@@ -5724,7 +5829,7 @@ class CloudErpSyncRepository(
         }
 
         runCatching {
-            val presses = cRef.collection("press_machines").get().await().documents.mapNotNull { doc ->
+            val presses = fetchOps("press_machines", preferBranchFirst = true).documents.mapNotNull { doc ->
                 PressMachineEntity(
                     id = doc.safeLong("id") ?: 0L,
                     syncUuid = doc.getString("syncUuid") ?: doc.id,
@@ -5746,7 +5851,7 @@ class CloudErpSyncRepository(
         }
 
         runCatching {
-            val tools = cRef.collection("tool_custodies").get().await().documents.mapNotNull { doc ->
+            val tools = fetchOps("tool_custodies").documents.mapNotNull { doc ->
                 ToolCustodyEntity(
                     id = doc.safeLong("id") ?: 0L,
                     syncUuid = doc.getString("syncUuid") ?: doc.id,
@@ -5771,7 +5876,7 @@ class CloudErpSyncRepository(
         }
 
         runCatching {
-            val checks = cRef.collection("daily_checklists").get().await().documents.mapNotNull { doc ->
+            val checks = fetchOps("daily_checklists", preferBranchFirst = true).documents.mapNotNull { doc ->
                 val compTs = doc.safeLong("completedAt")
                 DailyChecklistEntity(
                     id = doc.safeLong("id") ?: 0L,
@@ -5797,7 +5902,7 @@ class CloudErpSyncRepository(
         }
 
         runCatching {
-            val tasks = cRef.collection("employee_tasks").get().await().documents.mapNotNull { doc ->
+            val tasks = fetchOps("employee_tasks", preferBranchFirst = true).documents.mapNotNull { doc ->
                 EmployeeTaskEntity(
                     id = doc.safeLong("id") ?: 0L,
                     syncUuid = doc.getString("syncUuid") ?: doc.id,
@@ -5826,7 +5931,7 @@ class CloudErpSyncRepository(
         }
 
         runCatching {
-            val seq = cRef.collection("seqaofa_entries").get().await().documents.mapNotNull { doc ->
+            val seq = fetchOps("seqaofa_entries").documents.mapNotNull { doc ->
                 SeqaofaEntryEntity(
                     id = doc.safeLong("id") ?: 0L,
                     syncUuid = doc.getString("syncUuid") ?: doc.id,
@@ -5851,7 +5956,7 @@ class CloudErpSyncRepository(
         }
 
         runCatching {
-            val ships = cRef.collection("in_transit_shipments").get().await().documents.mapNotNull { doc ->
+            val ships = fetchOps("in_transit_shipments").documents.mapNotNull { doc ->
                 val recTs = doc.safeLong("receivedAt")
                 InTransitShipmentEntity(
                     id = doc.safeLong("id") ?: 0L,
@@ -5880,7 +5985,7 @@ class CloudErpSyncRepository(
         }
 
         runCatching {
-            val budgets = cRef.collection("financial_budgets").get().await().documents.mapNotNull { doc ->
+            val budgets = fetchOps("financial_budgets").documents.mapNotNull { doc ->
                 FinancialBudgetEntity(
                     id = doc.safeLong("id") ?: 0L,
                     syncUuid = doc.getString("syncUuid") ?: doc.id,
@@ -5904,7 +6009,7 @@ class CloudErpSyncRepository(
         }
 
         runCatching {
-            val rewards = cRef.collection("employee_rewards").get().await().documents.mapNotNull { doc ->
+            val rewards = fetchOps("employee_rewards").documents.mapNotNull { doc ->
                 EmployeeRewardEntity(
                     id = doc.safeLong("id") ?: 0L,
                     syncUuid = doc.getString("syncUuid") ?: doc.id,
@@ -5949,12 +6054,14 @@ class CloudErpSyncRepository(
             return@callbackFlow
         }
         val cleanCluster = safeId(clusterCode, DEFAULT_CLUSTER)
-        val roleKey = runCatching { resolveClusterMemberRoleKey(cleanCluster, fbUser.uid) }.getOrNull()
+        val roleKey = runCatching { resolveClusterMemberRoleKey(cleanCluster, fbUser.uid, requireServer = false) }.getOrNull()
         if (roleKey != "ADMIN" && roleKey != "MANAGER") {
             // Zero-trust: non-Admin/non-Manager accounts may only read their own document, never list user_accounts
             val memberSnap = runCatching {
                 clusterRef(cleanCluster).collection("cluster_members").document(safeId(fbUser.uid, fbUser.uid)).get().await()
-            }.getOrNull()
+            }.getOrNull()?.takeUnless {
+                runCatching { it.metadata.hasPendingWrites() }.getOrDefault(false)
+            }
             val ownCode = memberSnap?.getString("userCode")?.trim().orEmpty()
             if (ownCode.isBlank()) {
                 awaitClose {}
@@ -6067,6 +6174,7 @@ class CloudErpSyncRepository(
         collectionRef: com.google.firebase.firestore.CollectionReference,
         memberAccess: ClusterMemberAccess,
         activeListeners: MutableList<com.google.firebase.firestore.ListenerRegistration>,
+        preferBranchFilterFirst: Boolean = false,
         onFailure: (com.google.firebase.firestore.FirebaseFirestoreException) -> Unit = { error ->
             updateCollectionSyncMetadata(collectionRef.id, hasPendingWrites = false, fromCache = true, docCount = 0, errorMsg = error.message)
         },
@@ -6103,7 +6211,10 @@ class CloudErpSyncRepository(
             currentReg = reg
             activeListeners.add(reg)
         }
-        attach(branchScoped = false)
+        val initialBranchScoped = preferBranchFilterFirst &&
+            !memberAccess.isGlobalBranch &&
+            memberAccess.branch.isNotBlank()
+        attach(branchScoped = initialBranchScoped)
     }
 
     /**
@@ -6289,7 +6400,36 @@ class CloudErpSyncRepository(
                 onFailure = { error ->
                     updateCollectionSyncMetadata("movements", hasPendingWrites = false, fromCache = true, docCount = 0, errorMsg = error.message)
                     val stillSignedIn = runCatching { Firebase.auth.currentUser?.takeUnless { it.isAnonymous } != null }.getOrDefault(false)
-                    if (stillSignedIn && activeAccess?.isAuthorized == true) {
+                    if (stillSignedIn && error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        scope.launch(Dispatchers.IO + syncExceptionHandler) {
+                            val serverAccess = runCatching {
+                                resolveClusterMemberAccess(cleanCluster, cleanUid, requireServer = true)
+                            }.getOrDefault(ClusterMemberAccess())
+                            if (!serverAccess.isAuthorized) {
+                                activeAccess = serverAccess
+                                detachOperationalListeners()
+                                val pendingMsg = if (!serverAccess.exists) {
+                                    "بانتظار اعتماد وتفعيل عضوية الحساب في السيرفر (cluster_members)"
+                                } else {
+                                    "عضوية الحساب مسجلة ولكنها غير مفعلة حالياً"
+                                }
+                                updateCollectionSyncMetadata("movements", hasPendingWrites = false, fromCache = true, docCount = 0, errorMsg = pendingMsg)
+                            } else if (serverAccess.branch != activeAccess?.branch || serverAccess.roleKey != activeAccess?.roleKey) {
+                                activeAccess = serverAccess
+                                detachOperationalListeners()
+                                attachOperationalListeners(serverAccess)
+                                trySend(1)
+                            } else if (activeAccess?.isAuthorized == true) {
+                                RoomTransactionLogger.recordSyncBreakage(
+                                    operation = "OBSERVE_LIVE_MOVEMENTS",
+                                    entityType = "movements",
+                                    recordId = "SNAPSHOT",
+                                    reason = "انقطاع الاستماع المباشر لحركات الخزينة: ${error.message}",
+                                    cause = error
+                                )
+                            }
+                        }
+                    } else if (stillSignedIn && activeAccess?.isAuthorized == true) {
                         RoomTransactionLogger.recordSyncBreakage(
                             operation = "OBSERVE_LIVE_MOVEMENTS",
                             entityType = "movements",
@@ -6974,6 +7114,12 @@ class CloudErpSyncRepository(
                 }
             }
 
+            val branchTaggedOpsCollections = setOf(
+                "shift_production_logs",
+                "press_machines",
+                "daily_checklists",
+                "employee_tasks"
+            )
             val opsCollections = listOf(
                 "shift_production_logs",
                 "press_machines",
@@ -6990,12 +7136,13 @@ class CloudErpSyncRepository(
                     registerBranchAwareCollectionListener(
                         collectionRef = cRef.collection(colName),
                         memberAccess = memberAccess,
-                        activeListeners = activeListeners
+                        activeListeners = activeListeners,
+                        preferBranchFilterFirst = colName in branchTaggedOpsCollections
                     ) { snapshot ->
                         updateCollectionSyncMetadata(colName, snapshot.metadata.hasPendingWrites(), snapshot.metadata.isFromCache(), snapshot.size())
                         scope.launch(Dispatchers.IO + syncExceptionHandler) {
                             runCatching {
-                                restoreFactoryOperationsFromCloud(cRef, oDao)
+                                restoreFactoryOperationsFromCloud(cRef, oDao, memberAccess)
                                 trySend(snapshot.size())
                             }
                         }
@@ -7005,11 +7152,18 @@ class CloudErpSyncRepository(
         }
 
         // Watch own cluster_members/{uid} document first (always allowed by allow get in firestore.rules).
-        // Operational listeners attach only when membership is active & authorized, avoiding PERMISSION_DENIED storms.
+        // Operational listeners attach only when membership is confirmed active & authorized on server (never pending cache).
         val memberListener = cRef.collection("cluster_members").document(cleanUid)
-            .addSnapshotListener { memberSnap, error ->
+            .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { memberSnap, error ->
                 if (error != null) {
                     Log.w(TAG, "Membership observer notice for $cleanUid: ${error.message}")
+                    if (error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        activeAccess = ClusterMemberAccess()
+                        detachOperationalListeners()
+                    }
+                    return@addSnapshotListener
+                }
+                if (memberSnap != null && memberSnap.metadata.hasPendingWrites()) {
                     return@addSnapshotListener
                 }
                 val parsed = parseClusterMemberAccess(memberSnap)
@@ -7022,11 +7176,40 @@ class CloudErpSyncRepository(
                         "عضوية الحساب مسجلة ولكنها غير مفعلة حالياً"
                     }
                     updateCollectionSyncMetadata("movements", hasPendingWrites = false, fromCache = true, docCount = 0, errorMsg = statusMsg)
-                    if (!parsed.exists && !attemptedBootstrap) {
+                    if (!parsed.exists && !attemptedBootstrap && memberSnap?.metadata?.isFromCache == false) {
                         attemptedBootstrap = true
                         scope.launch(Dispatchers.IO + syncExceptionHandler) {
                             runCatching {
-                                ensureOwnClusterMemberRegistration(cleanCluster, null, fbUser.uid, fbUser.email)
+                                ensureOwnClusterMemberRegistration(cleanCluster, null, fbUser.uid, fbUser.email, requireServer = true)
+                            }
+                        }
+                    }
+                    return@addSnapshotListener
+                }
+
+                if (memberSnap != null && memberSnap.metadata.isFromCache && activeAccess?.isAuthorized != true) {
+                    scope.launch(Dispatchers.IO + syncExceptionHandler) {
+                        val serverAccess = runCatching {
+                            resolveClusterMemberAccess(cleanCluster, cleanUid, requireServer = true)
+                        }.getOrDefault(ClusterMemberAccess())
+                        if (!serverAccess.isAuthorized) {
+                            activeAccess = serverAccess
+                            detachOperationalListeners()
+                            val pendingMsg = if (!serverAccess.exists) {
+                                "بانتظار اعتماد وتفعيل عضوية الحساب في السيرفر (cluster_members)"
+                            } else {
+                                "عضوية الحساب مسجلة ولكنها غير مفعلة حالياً"
+                            }
+                            updateCollectionSyncMetadata("movements", hasPendingWrites = false, fromCache = true, docCount = 0, errorMsg = pendingMsg)
+                        } else {
+                            val needsAttach = synchronized(activeListeners) { activeListeners.isEmpty() } ||
+                                activeAccess?.roleKey != serverAccess.roleKey ||
+                                activeAccess?.branch != serverAccess.branch
+                            activeAccess = serverAccess
+                            if (needsAttach) {
+                                detachOperationalListeners()
+                                attachOperationalListeners(serverAccess)
+                                trySend(1)
                             }
                         }
                     }
@@ -7094,16 +7277,22 @@ class CloudErpSyncRepository(
         appVersion: String
     ): Result<com.example.domain.accounting.CrossPlatformReconciliationReport> = withContext(Dispatchers.IO) {
         runCatching {
+            val fbUser = getOrEnsureActiveFirebaseUser()
+                ?: throw IllegalStateException("جلسة المصادقة السحابية غير متوفرة")
             val cleanCluster = safeId(clusterCode, DEFAULT_CLUSTER)
             val cRef = clusterRef(cleanCluster)
             publishAndroidBalanceCheckpoint(cleanCluster, dao, appVersion)
 
-            val cbSnap = runCatching { cRef.collection("cashboxes").get(Source.SERVER).await() }
-                .getOrElse { cRef.collection("cashboxes").get().await() }
-            val movSnap = runCatching { cRef.collection("movements").get(Source.SERVER).await() }
-                .getOrElse { cRef.collection("movements").get().await() }
-            val invSnap = runCatching { cRef.collection("invoices").get(Source.SERVER).await() }
-                .getOrElse { cRef.collection("invoices").get().await() }
+            val memberAccess = resolveClusterMemberAccess(cleanCluster, fbUser.uid, requireServer = false)
+            if (!memberAccess.isAuthorized) {
+                throw SecurityException("عضوية الحساب غير مفعلة على السيرفر لإجراء المطابقة")
+            }
+            val cbSnap = runCatching { fetchCollectionQuerySnapshotBranchAware(cRef, "cashboxes", memberAccess, Source.SERVER) }
+                .getOrElse { fetchCollectionQuerySnapshotBranchAware(cRef, "cashboxes", memberAccess, Source.DEFAULT) }
+            val movSnap = runCatching { fetchCollectionQuerySnapshotBranchAware(cRef, "movements", memberAccess, Source.SERVER) }
+                .getOrElse { fetchCollectionQuerySnapshotBranchAware(cRef, "movements", memberAccess, Source.DEFAULT) }
+            val invSnap = runCatching { fetchCollectionQuerySnapshotBranchAware(cRef, "invoices", memberAccess, Source.SERVER) }
+                .getOrElse { fetchCollectionQuerySnapshotBranchAware(cRef, "invoices", memberAccess, Source.DEFAULT) }
             val statusSnap = runCatching { cRef.collection("server_status").get(Source.SERVER).await() }
                 .getOrElse { cRef.collection("server_status").get().await() }
 
@@ -8285,10 +8474,10 @@ class CloudErpSyncRepository(
             } catch (firstErr: FirebaseFirestoreException) {
                 if (firstErr.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
                     runCatching {
-                        ensureOwnClusterMemberRegistration(cleanCluster, null, fbUser.uid, fbUser.email)
+                        ensureOwnClusterMemberRegistration(cleanCluster, null, fbUser.uid, fbUser.email, requireServer = true)
                     }
                     val hasActiveMembership = runCatching {
-                        resolveClusterMemberRoleKey(cleanCluster, fbUser.uid) != null
+                        resolveClusterMemberRoleKey(cleanCluster, fbUser.uid, requireServer = true) != null
                     }.getOrDefault(false)
                     if (hasActiveMembership) {
                         docRef.set(enriched, SetOptions.merge()).await()
@@ -8636,10 +8825,10 @@ class CloudErpSyncRepository(
             } catch (firstErr: FirebaseFirestoreException) {
                 if (firstErr.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
                     runCatching {
-                        ensureOwnClusterMemberRegistration(cleanCluster, null, fbUser.uid, fbUser.email)
+                        ensureOwnClusterMemberRegistration(cleanCluster, null, fbUser.uid, fbUser.email, requireServer = true)
                     }
                     val hasActiveMembership = runCatching {
-                        resolveClusterMemberRoleKey(cleanCluster, fbUser.uid) != null
+                        resolveClusterMemberRoleKey(cleanCluster, fbUser.uid, requireServer = true) != null
                     }.getOrDefault(false)
                     if (hasActiveMembership) {
                         runClaimTx()

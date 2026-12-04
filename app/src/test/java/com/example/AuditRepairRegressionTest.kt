@@ -467,15 +467,22 @@ class AuditRepairRegressionTest {
         assertFalse(com.example.data.remote.ClusterMemberAccess(exists = true, active = false, roleKey = "ADMIN").isAuthorized)
         assertFalse(com.example.data.remote.ClusterMemberAccess(exists = true, active = true, roleKey = "").isAuthorized)
         assertFalse(com.example.data.remote.ClusterMemberAccess(exists = true, active = true, roleKey = "NONE").isAuthorized)
-        assertTrue(com.example.data.remote.ClusterMemberAccess(exists = true, active = true, roleKey = "ACCOUNTANT").isAuthorized)
+        assertFalse(com.example.data.remote.ClusterMemberAccess(exists = true, active = true, roleKey = "ADMIN", hasPendingWrites = true).isAuthorized)
+        assertTrue(com.example.data.remote.ClusterMemberAccess(exists = true, active = true, roleKey = "ACCOUNTANT", hasPendingWrites = false).isAuthorized)
 
         val cloudErp = resolveRepoFile("app/src/main/java/com/example/data/remote/CloudErpSyncRepository.kt").readText(Charsets.UTF_8)
         assertTrue(cloudErp.contains("registerBranchAwareCollectionListener("))
         assertTrue(cloudErp.contains("fetchCollectionQuerySnapshotBranchAware("))
         assertTrue(cloudErp.contains("if (!memberAccess.isAuthorized)"))
+        assertTrue(cloudErp.contains("requireServer: Boolean = false"))
+        assertTrue(cloudErp.contains("memberSnap.metadata.hasPendingWrites()"))
+        assertTrue(cloudErp.contains("resolveClusterMemberAccess(cleanCluster, cleanUid, requireServer = true)"))
+        assertTrue(cloudErp.contains("ensureOwnClusterMemberRegistration(cleanCluster, null, fbUser.uid, fbUser.email, requireServer = true)"))
+        assertTrue(cloudErp.contains("resolveClusterMemberRoleKey(cleanCluster, fbUser.uid, requireServer = true)"))
 
         val vm = resolveRepoFile("app/src/main/java/com/example/ui/viewmodel/PmpViewModel.kt").readText(Charsets.UTF_8)
         assertTrue(vm.contains("fun checkServerHealthThrottled("))
+        assertTrue(vm.contains("synchronized(healthCheckLock)"))
         assertTrue(vm.contains("preCheckFb.uid == cloudObserverUid &&"))
 
         val rules = resolveRepoFile("firestore.rules").readText(Charsets.UTF_8)
@@ -487,6 +494,13 @@ class AuditRepairRegressionTest {
         assertFalse(cloudErp.contains("signInFirebaseWithCredentialsIfAvailable"))
         assertFalse(vm.contains("provisionFirebaseEmailAccount"))
         assertFalse(vm.contains("sendPasswordResetEmail("))
+
+        val exporterSrc = resolveRepoFile("app/src/main/java/com/example/util/StatementPdfAndExcelExporter.kt").readText(Charsets.UTF_8)
+        assertTrue(exporterSrc.contains("ClipData.newUri("))
+        val labExporterSrc = resolveRepoFile("app/src/main/java/com/example/util/FormulationPdfExporter.kt").readText(Charsets.UTF_8)
+        assertTrue(labExporterSrc.contains("ClipData.newUri("))
+        val updateMgrSrc = resolveRepoFile("app/src/main/java/com/example/util/UpdateManager.kt").readText(Charsets.UTF_8)
+        assertTrue(updateMgrSrc.contains("ClipData.newUri("))
     }
 }
 

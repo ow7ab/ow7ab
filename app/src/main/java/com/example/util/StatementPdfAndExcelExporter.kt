@@ -1,5 +1,6 @@
 package com.example.util
 
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -837,12 +838,16 @@ object StatementPdfAndExcelExporter {
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = xlsxMime
             putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newUri(context.contentResolver, "PMP PAINTS - $reportTitle", uri)
             putExtra(Intent.EXTRA_SUBJECT, "PMP PAINTS - $reportTitle")
             putExtra(Intent.EXTRA_TEXT, "مرفق ملف إكسيل ($reportTitle) الصادر من نظام PMP PAINTS.")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val chooser = Intent.createChooser(sendIntent, "مشاركة ملف Excel ($reportTitle)").apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (context !is android.app.Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
         }
         context.startActivity(chooser)
     }
@@ -910,6 +915,7 @@ object StatementPdfAndExcelExporter {
             val shareDir = File(context.cacheDir, "PMP_Reports").apply { mkdirs() }
             val shareFile = File(shareDir, fileName)
             FileOutputStream(shareFile).use { pdfDocument.writeTo(it) }
+            pdfDocument.close()
 
             var displayPath = shareFile.absolutePath
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -923,7 +929,9 @@ object StatementPdfAndExcelExporter {
                     val resolver = context.contentResolver
                     val uri = resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
                     if (uri != null) {
-                        resolver.openOutputStream(uri)?.use { pdfDocument.writeTo(it) }
+                        resolver.openOutputStream(uri)?.use { out ->
+                            shareFile.inputStream().use { input -> input.copyTo(out) }
+                        }
                         values.clear()
                         values.put(MediaStore.Downloads.IS_PENDING, 0)
                         resolver.update(uri, values, null, null)
@@ -931,17 +939,23 @@ object StatementPdfAndExcelExporter {
                     }
                 }
             }
-            pdfDocument.close()
 
             if (shareAfterExport) {
                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", shareFile)
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "application/pdf"
                     putExtra(Intent.EXTRA_STREAM, uri)
+                    clipData = ClipData.newUri(context.contentResolver, reportTitle, uri)
                     putExtra(Intent.EXTRA_SUBJECT, reportTitle)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                context.startActivity(Intent.createChooser(sendIntent, reportTitle).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
+                val chooser = Intent.createChooser(sendIntent, reportTitle).apply {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    if (context !is android.app.Activity) {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                }
+                context.startActivity(chooser)
             }
             displayPath
         }

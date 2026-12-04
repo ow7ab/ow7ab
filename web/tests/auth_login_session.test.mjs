@@ -332,4 +332,27 @@ test('Scenarios 9, 14, 15 & Security: No mandatory Google gate, Google is second
   assert.ok(firestoreRules.includes('request.auth != null'), 'firestore.rules must enforce request.auth != null');
   assert.equal(firestoreRules.includes('allow read, write: if true'), false, 'firestore.rules must NEVER allow unauthenticated wildcard access');
   assert.equal(authContext.includes('firebase-admin'), false, 'Web client must NEVER import firebase-admin');
+
+  // Web membership-gating & branch-scoping parity guards
+  assert.equal(
+    accountService.includes('branch: normalizeRbacBranch(d.branch)'),
+    false,
+    'AccountService must copy d.branch verbatim on email_directory claim to match firestore.rules'
+  );
+  assert.ok(
+    accountService.includes("if (typeof d.branch === 'string') payload.branch = d.branch"),
+    'AccountService must copy d.branch verbatim on email_directory claim'
+  );
+  assert.ok(
+    accountService.includes('!serverExisting.metadata.hasPendingWrites'),
+    'AccountService must ignore optimistic pending writes when validating cluster_members'
+  );
+  assert.ok(
+    erpDataService.includes('parseClusterMemberAccess') && erpDataService.includes('attachMembershipGate'),
+    'ErpDataService.subscribeToCollection must gate snapshots behind active cluster_members'
+  );
+  assert.ok(
+    erpDataService.includes("where('branch', '==', memberAccess.branch)"),
+    'ErpDataService must support branch-scoped queries for branch-restricted members'
+  );
 });

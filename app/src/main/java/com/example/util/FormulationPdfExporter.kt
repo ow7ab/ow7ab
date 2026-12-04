@@ -1,5 +1,6 @@
 package com.example.util
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -279,14 +280,21 @@ object FormulationPdfExporter {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "application/pdf"
             putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newUri(context.contentResolver, "بطاقة مواصفات: ${formulation.productName}", uri)
             putExtra(Intent.EXTRA_SUBJECT, "بطاقة مواصفات تركيبة دهان معملية: ${formulation.productName}")
             putExtra(Intent.EXTRA_TEXT, "مرفق بطاقة المواصفات الكيميائية لتركيبة (${formulation.productName}) - كود: ${formulation.formulaNo}\nمختبر PMP PAINTS العلمي.")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (context !is android.app.Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
         }
 
-        val chooser = Intent.createChooser(intent, "مشاركة تقرير التركيبة الكيميائية")
-        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val chooser = Intent.createChooser(intent, "مشاركة تقرير التركيبة الكيميائية").apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (context !is android.app.Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
         context.startActivity(chooser)
 
         file
