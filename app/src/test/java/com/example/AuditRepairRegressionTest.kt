@@ -590,6 +590,62 @@ class AuditRepairRegressionTest {
         assertTrue(vmSrc.contains("pullAndMergeUsersFirst = true"))
         assertTrue(vmSrc.contains("manualSyncJob?.cancel()"))
     }
+
+    @Test
+    fun `multi-device login recovery uses CloudAuthRequiredException without lockout penalty and exposes 1-tap Google link resume`() = runBlocking {
+        val exDefault = com.example.data.remote.CloudAuthRequiredException("Device not linked")
+        assertFalse(exDefault.requiresAccountSwitch)
+        val exSwitch = com.example.data.remote.CloudAuthRequiredException("Unauthorized account", requiresAccountSwitch = true)
+        assertTrue(exSwitch.requiresAccountSwitch)
+
+        val cloudErp = resolveRepoFile("app/src/main/java/com/example/data/remote/CloudErpSyncRepository.kt").readText(Charsets.UTF_8)
+        val findFnStart = cloudErp.indexOf("suspend fun findAndAuthenticateUserInCloud(")
+        assertTrue(findFnStart >= 0)
+        val findFnSlice = cloudErp.substring(findFnStart, minOf(cloudErp.length, findFnStart + 6500))
+        assertTrue(findFnSlice.contains("clusterCode: String = DEFAULT_CLUSTER"))
+        assertTrue(findFnSlice.contains("throw CloudAuthRequiredException("))
+        assertTrue(findFnSlice.contains("if (doc.getBoolean(\"deleted\") == true) return false"))
+        assertTrue(findFnSlice.contains("DeletedAccountsRegistry.isDeleted(code, uname, email)"))
+        assertTrue(findFnSlice.contains("if (isPrivilegedReader)"))
+        assertTrue(findFnSlice.contains("get(Source.SERVER)"))
+
+        val vmSrc = resolveRepoFile("app/src/main/java/com/example/ui/viewmodel/PmpViewModel.kt").readText(Charsets.UTF_8)
+        assertTrue(vmSrc.contains("onGoogleCloudLinkRequired: (String) -> Unit = {}"))
+        assertTrue(vmSrc.contains("if (matchedAccount == null && !cloudAuthRequiredError.isNullOrBlank())"))
+        assertTrue(vmSrc.contains("fun linkGoogleAccountAndResumeCredentialLogin("))
+        assertTrue(vmSrc.contains("method = \"GOOGLE_DEVICE_LINK_PASSWORD\""))
+
+        val loginSrc = resolveRepoFile("app/src/main/java/com/example/ui/screens/LoginScreen.kt").readText(Charsets.UTF_8)
+        assertTrue(loginSrc.contains("testTag(\"cloud_link_status_chip\")"))
+        assertTrue(loginSrc.contains("testTag(\"google_link_required_banner\")"))
+        assertTrue(loginSrc.contains("testTag(\"link_google_and_continue_button\")"))
+        assertTrue(loginSrc.contains("testTag(\"google_sign_in_button\")"))
+        assertTrue(loginSrc.contains("viewModel.linkGoogleAccountAndResumeCredentialLogin("))
+
+        // Verify employee account synced into Room authenticates cleanly via username/email + PIN
+        val database = createInMemoryDb()
+        val dao = database.pmpDao()
+        val repo = PmpRepository(dao, database)
+        dao.insertUserAccount(
+            UserAccountEntity(
+                userCode = "USR-EMP-2",
+                fullName = "أحمد صالح",
+                username = "ahmed",
+                phoneOrEmail = "ahmed@pmp-paints.com",
+                pinOrPassword = com.example.util.PasswordSecurityUtil.hashPassword("4321"),
+                role = "محاسب",
+                branch = "الخرطوم",
+                permissions = "الخزن,المبيعات",
+                serverSyncToken = "SYNC-EMP-2",
+                active = true,
+                syncStatus = "SYNCED"
+            )
+        )
+        val authRes = repo.authenticateUserCredentials("ahmed", "4321")
+        assertTrue("Synced employee account should authenticate on secondary device", authRes.isSuccess)
+        assertEquals("USR-EMP-2", authRes.getOrThrow().userCode)
+    }
 }
+
 
 

@@ -75,6 +75,11 @@ data class ClusterMemberAccess(
         get() = exists && active && !roleKey.isNullOrBlank() && roleKey != "NONE" && !hasPendingWrites
 }
 
+class CloudAuthRequiredException(
+    message: String,
+    val requiresAccountSwitch: Boolean = false
+) : Exception(message)
+
 class CloudErpSyncRepository(
     private val firestore: FirebaseFirestore,
     private val databaseId: String = "ai-studio-android-glassdro-d6052420-cbc0-47dd-8cdd-8caa5e6a7248"
@@ -1860,23 +1865,29 @@ class CloudErpSyncRepository(
     suspend fun findAndAuthenticateUserInCloud(
         identity: String,
         passwordOrPin: String,
-        dao: PmpDao
+        dao: PmpDao,
+        clusterCode: String = DEFAULT_CLUSTER
     ): Result<UserAccountEntity> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanIdentity = com.example.util.PasswordSecurityUtil.normalizeLoginIdentity(identity)
             val cleanSecret = com.example.util.PasswordSecurityUtil.normalizeDigitsAndControlChars(passwordOrPin)
+            val cleanCluster = safeId(clusterCode, DEFAULT_CLUSTER)
 
             // Require an active non-anonymous Google Sign-In Firebase session before querying cloud user_accounts
             val fbUser = getOrEnsureActiveFirebaseUser()
-                ?: throw Exception("الحساب غير مسجل محلياً — يرجى ربط الجهاز بحساب Google المعتمد عبر زر تسجيل الدخول عبر Google مرة واحدة لمزامنة الحسابات.")
+                ?: throw CloudAuthRequiredException(
+                    "الحساب ($identity) غير مسجل محلياً على هذا الجهاز بعد — اضغط «ربط الجهاز عبر Google ومتابعة الدخول» مرة واحدة لمزامنة الحسابات."
+                )
             if (fbUser.isAnonymous) {
-                throw Exception("لا يمكن تسجيل الدخول بجلسة مجهولة.")
+                throw CloudAuthRequiredException("لا يمكن تسجيل الدخول بجلسة مجهولة. يرجى تسجيل الدخول عبر Google.")
             }
 
             fun docMatchesIdentity(doc: com.google.firebase.firestore.DocumentSnapshot): Boolean {
+                if (doc.getBoolean("deleted") == true) return false
                 val uname = doc.getString("username").orEmpty()
                 val email = doc.getString("phoneOrEmail").orEmpty()
                 val code = doc.getString("userCode") ?: doc.id
+                if (DeletedAccountsRegistry.isDeleted(code, uname, email)) return false
                 return com.example.util.PasswordSecurityUtil.identitiesMatch(cleanIdentity, uname) ||
                     com.example.util.PasswordSecurityUtil.identitiesMatch(cleanIdentity, email) ||
                     com.example.util.PasswordSecurityUtil.identitiesMatch(cleanIdentity, code) ||
@@ -1885,34 +1896,23 @@ class CloudErpSyncRepository(
             }
 
             // Ensure cluster membership is registered/recovered BEFORE querying user_accounts
-            runCatching {
-                ensureOwnClusterMemberRegistration(DEFAULT_CLUSTER, null, fbUser.uid, fbUser.email)
-            }
+            val memberAccess = runCatching {
+                ensureOwnClusterMemberRegistration(cleanCluster, null, fbUser.uid, fbUser.email)
+            }.getOrDefault(ClusterMemberAccess())
+            val isPrivilegedReader = memberAccess.isAuthorized &&
+                (memberAccess.roleKey == "ADMIN" || memberAccess.roleKey == "MANAGER")
 
-            val cRef = clusterRef(DEFAULT_CLUSTER)
+            val cRef = clusterRef(cleanCluster)
             var matchedDoc: com.google.firebase.firestore.DocumentSnapshot? = null
 
-            // 1. Direct candidate doc ID lookups
-            val candidateDocIds = listOfNotNull(
-                safeId(cleanIdentity.uppercase(), "").takeIf { it.isNotBlank() },
-                safeId("USR-${cleanIdentity.uppercase()}", "").takeIf { it.isNotBlank() },
-                if (cleanIdentity.equals("admin", ignoreCase = true) || cleanIdentity.equals("usr-admin", ignoreCase = true)) "USR-ADMIN" else null,
-                if (cleanIdentity.equals("admin", ignoreCase = true)) "USR-HQ-001" else null
-            ).distinct()
-            for (candId in candidateDocIds) {
-                val directSnap = runCatching {
-                    cRef.collection("user_accounts").document(safeId(candId, candId)).get().await()
-                }.getOrNull()
-                if (directSnap != null && directSnap.exists() && docMatchesIdentity(directSnap)) {
-                    matchedDoc = directSnap
-                    break
-                }
-            }
-
-            // 2. Query collection directly
-            if (matchedDoc == null) {
+            // 1. Privileged Admin/Manager lookup across cluster user_accounts (server-first for fresh devices)
+            if (isPrivilegedReader) {
                 runCatching {
-                    val snap = cRef.collection("user_accounts").get().await()
+                    val snap = runCatching {
+                        cRef.collection("user_accounts").get(Source.SERVER).await()
+                    }.getOrElse {
+                        cRef.collection("user_accounts").get().await()
+                    }
                     val matchingDocs = snap.documents.filter { docMatchesIdentity(it) }
                     matchedDoc = matchingDocs.firstOrNull { d ->
                         val stored = d.getString("pinOrPassword")?.trim().orEmpty()
@@ -1921,7 +1921,7 @@ class CloudErpSyncRepository(
                 }
             }
 
-            // For ALL roles (including ACCOUNTANT, DEPUTY_ACCOUNTANT, EMPLOYEE): direct self-lookups permitted by firestore.rules
+            // 2. Self-lookup via email_directory/{emailKey} -> user_accounts/{userCode} (permitted by firestore.rules for verified email)
             if (matchedDoc == null) {
                 val candidateEmails = listOfNotNull(
                     cleanIdentity.takeIf { it.contains("@") },
@@ -1929,12 +1929,18 @@ class CloudErpSyncRepository(
                 ).distinct()
                 for (em in candidateEmails) {
                     val emailKey = buildEmailDirectoryKey(em)
-                    val dirSnap = runCatching { cRef.collection("email_directory").document(emailKey).get().await() }.getOrNull()
+                    val dirSnap = runCatching {
+                        cRef.collection("email_directory").document(emailKey).get(Source.SERVER).await()
+                    }.getOrElse {
+                        runCatching { cRef.collection("email_directory").document(emailKey).get().await() }.getOrNull()
+                    }
                     val dirCode = dirSnap?.getString("userCode")?.trim().orEmpty()
                     if (dirCode.isNotBlank()) {
                         val directSnap = runCatching {
-                            cRef.collection("user_accounts").document(safeId(dirCode, dirCode)).get().await()
-                        }.getOrNull()
+                            cRef.collection("user_accounts").document(safeId(dirCode, dirCode)).get(Source.SERVER).await()
+                        }.getOrElse {
+                            runCatching { cRef.collection("user_accounts").document(safeId(dirCode, dirCode)).get().await() }.getOrNull()
+                        }
                         if (directSnap != null && directSnap.exists() && docMatchesIdentity(directSnap)) {
                             matchedDoc = directSnap
                             break
@@ -1943,28 +1949,27 @@ class CloudErpSyncRepository(
                 }
             }
 
-            // Direct lookup via cluster_members/{uid}.userCode or direct userCode document ID
+            // 3. Direct lookup via cluster_members/{uid}.userCode -> user_accounts/{userCode}
             if (matchedDoc == null) {
-                val memberSnap = runCatching {
-                    cRef.collection("cluster_members").document(safeId(fbUser.uid, fbUser.uid)).get().await()
-                }.getOrNull()
-                val candidateDocIds = listOfNotNull(
-                    memberSnap?.getString("userCode")?.trim()?.takeIf { it.isNotBlank() },
-                    safeId(cleanIdentity.uppercase(), "").takeIf { it.isNotBlank() }
-                ).distinct()
-                for (candId in candidateDocIds) {
+                val memberCode = memberAccess.userCode.trim().takeIf { it.isNotBlank() }
+                    ?: runCatching {
+                        cRef.collection("cluster_members").document(safeId(fbUser.uid, fbUser.uid)).get().await()
+                            .getString("userCode")?.trim().orEmpty()
+                    }.getOrDefault("")
+                if (memberCode.isNotBlank()) {
                     val directSnap = runCatching {
-                        cRef.collection("user_accounts").document(safeId(candId, candId)).get().await()
-                    }.getOrNull()
+                        cRef.collection("user_accounts").document(safeId(memberCode, memberCode)).get(Source.SERVER).await()
+                    }.getOrElse {
+                        runCatching { cRef.collection("user_accounts").document(safeId(memberCode, memberCode)).get().await() }.getOrNull()
+                    }
                     if (directSnap != null && directSnap.exists() && docMatchesIdentity(directSnap)) {
                         matchedDoc = directSnap
-                        break
                     }
                 }
             }
 
+            // 4. Scoped /linked_accounts fallback matching security rules
             if (matchedDoc == null) {
-                // Check strictly scoped linked_accounts queries matching security rules
                 runCatching {
                     val assignedSnap = firestore.collection("linked_accounts")
                         .whereEqualTo("linkedUid", fbUser.uid).get().await()
@@ -1975,7 +1980,14 @@ class CloudErpSyncRepository(
             }
 
             if (matchedDoc == null) {
-                throw Exception("لم يتم العثور على حساب مطابق ($identity) على السيرفر المركزي أو محلياً.")
+                if (!memberAccess.isAuthorized) {
+                    throw CloudAuthRequiredException(
+                        message = "الحساب ($identity) غير مسجل محلياً، وحساب Google الحالي (${fbUser.email ?: "المستخدم"}) غير مخول لجلب حسابات الموظفين من السيرفر بعد — اربط الجهاز أولاً بحساب المدير على Google أو اطلب من المدير ربط بريدك الإلكتروني بحسابك.",
+                        requiresAccountSwitch = true
+                    )
+                } else {
+                    throw Exception("لم يتم العثور على حساب مطابق ($identity) على السيرفر المركزي أو محلياً.")
+                }
             }
 
             val doc = matchedDoc!!
