@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.NonCancellable
 
 import com.example.data.remote.CloudErpSyncRepository
 import com.example.data.remote.ServerHealthReport
@@ -4449,8 +4450,7 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
         emailOrUsername: String,
         passwordOrPin: String,
         onSuccess: (UserAccountEntity) -> Unit,
-        onError: (String) -> Unit,
-        onGoogleCloudLinkRequired: (String) -> Unit = {}
+        onError: (String) -> Unit
     ) {
         viewModelScope.launch {
             try {
@@ -4506,7 +4506,7 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                         method = "PASSWORD",
                         bindBiometricIfFirstOrSameUser = true
                     ) { authenticated ->
-                        // Synchronize & isolate Firebase Auth identity for the authenticated ERP user
+                        // Synchronize read-only profile & realtime cloud sync for the authenticated ERP user
                         viewModelScope.launch(Dispatchers.IO) {
                             com.example.util.UserSessionManager.suppressDestructiveResetOnSwitch = true
                             try {
@@ -4529,6 +4529,22 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                                         fbUid = activeFb.uid,
                                         fbEmail = activeFb.email
                                     )
+                                    val refreshed = cloudErpSyncRepo.pullSingleUserAccountFromCloud(
+                                        clusterCode = serverClusterCode.value,
+                                        dao = repository.getDao(),
+                                        fbUid = activeFb.uid,
+                                        fbEmail = activeFb.email
+                                    )
+                                    if (refreshed != null && refreshed.userCode.equals(authenticated.userCode, ignoreCase = true)) {
+                                        if (!refreshed.active || refreshed.syncStatus == "PENDING_MANAGER_APPROVAL") {
+                                            withContext(Dispatchers.Main) {
+                                                logoutSession(clearBiometrics = false)
+                                            }
+                                            return@launch
+                                        }
+                                        activeSessionOverride.value = refreshed
+                                        activeSessionUserId.value = refreshed.id
+                                    }
                                     if (activeSessionUserId.value == authenticated.id &&
                                         (activeFb.uid != cloudObserverUid || cloudObserverJob?.isActive != true)
                                     ) {
@@ -4621,17 +4637,15 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     val matchedAccount = repository.findUserByIdentity(cleanIdentity)
                     if (matchedAccount == null && !cloudAuthRequiredError.isNullOrBlank()) {
-                        // Do NOT penalize brute-force attempt counters when the device simply hasn't been linked to Google yet
-                        val linkMsg = cloudAuthRequiredError!!
-                        postMessage(linkMsg, isError = true)
-                        onGoogleCloudLinkRequired(linkMsg)
-                        onError(linkMsg)
+                        val directErrMsg = cloudAuthRequiredError!!
+                        postMessage(directErrMsg, isError = true)
+                        onError(directErrMsg)
                         return@launch
                     }
                     val resolvedReason = when {
                         matchedAccount != null -> localMsg.ifBlank { "كلمة المرور غير صحيحة للحساب ($cleanIdentity)." }
                         !cloudError.isNullOrBlank() -> cloudError!!
-                        else -> localMsg.ifBlank { "اسم المستخدم ($cleanIdentity) غير موجود أو كلمة المرور غير صحيحة. تأكد من البيانات أو اربط الجهاز بحساب Google المعتمد مرة واحدة لمزامنة الحسابات." }
+                        else -> localMsg.ifBlank { "اسم المستخدم ($cleanIdentity) غير موجود أو كلمة المرور غير صحيحة." }
                     }
                     val lockoutAfterFail = com.example.util.AuthSecurityManager.recordFailedLoginAttempt(
                         context = app,
@@ -5107,238 +5121,116 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
         uid: String,
         email: String?,
         displayName: String?,
+        isEmailVerified: Boolean = true,
         onApprovedSuccess: (UserAccountEntity) -> Unit = {},
+        onRejected: (String) -> Unit = {},
         onPendingApproval: (String) -> Unit = {}
     ) {
         viewModelScope.launch {
+            val app = getApplication<Application>()
+            val cleanEmail = email?.trim()?.lowercase(Locale.ROOT).orEmpty()
+
+            // 1. Strict server-side whitelist check FIRST (read-only; zero DB writes on rejection)
+            var cloudCheck: com.example.data.remote.CloudGoogleWhitelistResult? = null
             try {
-                withTimeoutOrNull(4500L) {
-                    // CRITICAL: Bootstrap/recover cluster_members/{uid} and hydrate this user's own account BEFORE local binding
-                    cloudErpSyncRepo.ensureOwnClusterMemberRegistration(
-                        clusterCode = serverClusterCode.value,
-                        account = null,
-                        fbUid = uid,
-                        fbEmail = email
-                    )
-                    cloudErpSyncRepo.pullSingleUserAccountFromCloud(
+                cloudCheck = withTimeoutOrNull(5500L) {
+                    cloudErpSyncRepo.verifyWhitelistedGoogleUserInCloud(
                         clusterCode = serverClusterCode.value,
                         dao = repository.getDao(),
                         fbUid = uid,
-                        fbEmail = email
+                        fbEmail = cleanEmail,
+                        isEmailVerified = isEmailVerified
                     )
-                    val devId = com.example.util.BiometricPreferenceManager.getDeviceIdentifier(getApplication())
-                    cloudErpSyncRepo.pullAndMergeCloudUsers(serverClusterCode.value, repository.getDao(), activeSessionUserId.value, devId)
                 }
             } catch (e: Exception) {
-                Log.w("PmpViewModel", "Could not pre-fetch cloud users before Google bind: ${e.message}")
+                Log.w("PmpViewModel", "Cloud whitelist check note: ${e.message}")
             }
 
-            when (val res = repository.bindFirebaseUserSession(uid, email, displayName)) {
+            if (cloudCheck?.serverChecked == true && !cloudCheck.isWhitelistedAndActive) {
+                activeSessionOverride.value = null
+                activeSessionUserId.value = null
+                isSessionAuthenticated.value = false
+                pendingApprovalUserCode.value = null
+                twoFactorPendingUser.value = null
+                withContext(NonCancellable) {
+                    runCatching { Firebase.auth.signOut() }
+                }
+                val rejectionMsg = cloudCheck.refusalReason?.ifBlank { PmpRepository.UNAUTHORIZED_GOOGLE_MESSAGE }
+                    ?: PmpRepository.UNAUTHORIZED_GOOGLE_MESSAGE
+                postMessage(rejectionMsg, isError = true)
+                onRejected(rejectionMsg)
+                return@launch
+            }
+
+            // 2. Bind strictly read-only to an already-registered & active ERP account (never auto-creates or promotes)
+            when (val res = repository.bindFirebaseUserSession(uid, cleanEmail, displayName)) {
                 is GoogleSignInBindingResult.Approved -> {
-                    val app = getApplication<Application>()
                     val deviceId = com.example.util.BiometricPreferenceManager.getDeviceIdentifier(app)
                     if (com.example.util.AuthSecurityManager.isDeviceRevokedForUser(app, res.account.userCode, deviceId)) {
                         repository.getDao().setActiveSessionUser(-1L)
+                        withContext(NonCancellable) {
+                            runCatching { Firebase.auth.signOut() }
+                        }
                         val msg = "هذا الجهاز موقوف أمنياً للحساب (${res.account.fullName})."
                         postMessage(msg, isError = true)
+                        onRejected(msg)
                         return@launch
                     }
                     try {
-                        cloudErpSyncRepo.ensureOwnClusterMemberRegistration(
+                        val memberAccess = cloudErpSyncRepo.ensureOwnClusterMemberRegistration(
                             clusterCode = serverClusterCode.value,
                             account = res.account,
                             fbUid = uid,
-                            fbEmail = email
+                            fbEmail = cleanEmail
                         )
-                        cloudErpSyncRepo.syncSingleUserToCloud(serverClusterCode.value, res.account)
-                        if (res.account.isSystemManager() || res.account.isSuperAdminAccount()) {
-                            cloudErpSyncRepo.syncRbacDirectoryForAccount(
+                        if (memberAccess.isAuthorized &&
+                            (memberAccess.roleKey == "ADMIN" || memberAccess.roleKey == "MANAGER")
+                        ) {
+                            cloudErpSyncRepo.pullAndMergeCloudUsers(
                                 clusterCode = serverClusterCode.value,
-                                account = res.account,
-                                linkedUid = uid
+                                dao = repository.getDao(),
+                                currentActiveUserId = res.account.id,
+                                deviceId = deviceId
                             )
                         }
                     } catch (e: Exception) {
-                        Log.w("PmpViewModel", "Cloud ERP sync error: ${e.message}")
-                    }
-                    try {
-                        cloudSyncRepo.syncLocalAccountToCloud(res.account, targetLinkedUid = uid)
-                    } catch (e: Exception) {
-                        Log.w("PmpViewModel", "Cloud account sync error: ${e.message}")
+                        Log.w("PmpViewModel", "Cloud ERP read-only sync error: ${e.message}")
                     }
                     completeAuthenticatedSessionLogin(
                         user = res.account,
                         method = "GOOGLE_OAUTH",
                         bindBiometricIfFirstOrSameUser = true
                     ) { authenticated ->
-                        postMessage("تم تسجيل الدخول عبر Google بالحساب المعتمد (${authenticated.fullName}) والربط مع السيرفر")
+                        postMessage("تم تسجيل الدخول عبر Google بالحساب المعتمد (${authenticated.fullName})")
                         onApprovedSuccess(authenticated)
                     }
+                }
+                is GoogleSignInBindingResult.RejectedUnregistered -> {
+                    activeSessionOverride.value = null
+                    activeSessionUserId.value = null
+                    isSessionAuthenticated.value = false
+                    pendingApprovalUserCode.value = null
+                    twoFactorPendingUser.value = null
+                    withContext(NonCancellable) {
+                        runCatching { Firebase.auth.signOut() }
+                    }
+                    postMessage(res.message, isError = true)
+                    onRejected(res.message)
                 }
                 is GoogleSignInBindingResult.PendingApproval -> {
                     activeSessionOverride.value = null
                     activeSessionUserId.value = null
                     isSessionAuthenticated.value = false
-                    try {
-                        cloudErpSyncRepo.syncSingleUserToCloud(serverClusterCode.value, res.account)
-                    } catch (e: Exception) {
-                        Log.w("PmpViewModel", "Cloud ERP sync pending error: ${e.message}")
+                    pendingApprovalUserCode.value = null
+                    twoFactorPendingUser.value = null
+                    withContext(NonCancellable) {
+                        runCatching { Firebase.auth.signOut() }
                     }
-                    try {
-                        cloudSyncRepo.syncLocalAccountToCloud(res.account, targetLinkedUid = uid)
-                    } catch (e: Exception) {
-                        Log.w("PmpViewModel", "Cloud account sync pending error: ${e.message}")
-                    }
-                    pendingApprovalUserCode.value = res.account.userCode
-                    // Retain Firebase auth session for subsequent token authorization
-                    onPendingApproval(res.message)
+                    val msg = res.message.ifBlank { PmpRepository.UNAUTHORIZED_GOOGLE_MESSAGE }
+                    postMessage(msg, isError = true)
+                    onRejected(msg)
+                    onPendingApproval(msg)
                 }
-            }
-        }
-    }
-
-    /**
-     * Links this device with Google Sign-In, syncs cluster user accounts from Firestore, and if ERP
-     * credentials (identity + passwordOrPin) were already entered, immediately resumes authenticating
-     * and opening that employee's session instead of hijacking into another account.
-     */
-    fun linkGoogleAccountAndResumeCredentialLogin(
-        uid: String,
-        email: String?,
-        displayName: String?,
-        identity: String,
-        passwordOrPin: String,
-        onSuccess: (UserAccountEntity) -> Unit,
-        onFallbackGooglePending: (String) -> Unit = {},
-        onError: (String) -> Unit
-    ) {
-        val cleanIdentity = com.example.util.PasswordSecurityUtil.normalizeLoginIdentity(identity)
-        val cleanSecret = com.example.util.PasswordSecurityUtil.normalizeDigitsAndControlChars(passwordOrPin)
-        if (cleanIdentity.isBlank() || cleanSecret.length < 4) {
-            bindFirebaseGoogleUser(
-                uid = uid,
-                email = email,
-                displayName = displayName,
-                onApprovedSuccess = onSuccess,
-                onPendingApproval = onFallbackGooglePending
-            )
-            return
-        }
-
-        viewModelScope.launch {
-            val app = getApplication<Application>()
-            val lockoutStatus = com.example.util.AuthSecurityManager.checkLoginAllowed(app, cleanIdentity)
-            if (lockoutStatus.isLocked) {
-                postMessage(lockoutStatus.message, isError = true)
-                onError(lockoutStatus.message)
-                return@launch
-            }
-
-            com.example.util.UserSessionManager.suppressDestructiveResetOnSwitch = true
-            try {
-                try {
-                    withTimeoutOrNull(7500L) {
-                        cloudErpSyncRepo.ensureOwnClusterMemberRegistration(
-                            clusterCode = serverClusterCode.value,
-                            account = null,
-                            fbUid = uid,
-                            fbEmail = email,
-                            requireServer = true
-                        )
-                        cloudErpSyncRepo.pullSingleUserAccountFromCloud(
-                            clusterCode = serverClusterCode.value,
-                            dao = repository.getDao(),
-                            fbUid = uid,
-                            fbEmail = email
-                        )
-                        val devId = com.example.util.BiometricPreferenceManager.getDeviceIdentifier(app)
-                        cloudErpSyncRepo.pullAndMergeCloudUsers(
-                            clusterCode = serverClusterCode.value,
-                            dao = repository.getDao(),
-                            currentActiveUserId = activeSessionUserId.value,
-                            deviceId = devId
-                        )
-                    }
-                } catch (e: Exception) {
-                    Log.w("PmpViewModel", "Post-Google link user sync warning: ${e.message}")
-                }
-
-                // 1. Check freshly synced Room accounts first
-                val localRes = repository.authenticateUserCredentials(cleanIdentity, cleanSecret)
-                var authenticatedUser: UserAccountEntity? = localRes.getOrNull()
-                var lookupError: String? = localRes.exceptionOrNull()?.message
-
-                if (authenticatedUser == null &&
-                    (lookupError.orEmpty().contains("بانتظار موافقة") || lookupError.orEmpty().contains("موقوف أو غير مفعل"))
-                ) {
-                    postMessage(lookupError!!, isError = true)
-                    onError(lookupError)
-                    return@launch
-                }
-
-                // 2. Fallback to direct server query if not hydrated into Room yet
-                if (authenticatedUser == null) {
-                    val cloudRes = withTimeoutOrNull(6000L) {
-                        cloudErpSyncRepo.findAndAuthenticateUserInCloud(
-                            identity = cleanIdentity,
-                            passwordOrPin = cleanSecret,
-                            dao = repository.getDao(),
-                            clusterCode = serverClusterCode.value
-                        )
-                    }
-                    if (cloudRes != null && cloudRes.isSuccess) {
-                        authenticatedUser = cloudRes.getOrNull()
-                    } else if (cloudRes != null && cloudRes.isFailure) {
-                        lookupError = cloudRes.exceptionOrNull()?.message ?: lookupError
-                    }
-                }
-
-                if (authenticatedUser != null) {
-                    val user = authenticatedUser
-                    val deviceId = com.example.util.BiometricPreferenceManager.getDeviceIdentifier(app)
-                    if (com.example.util.AuthSecurityManager.isDeviceRevokedForUser(app, user.userCode, deviceId)) {
-                        repository.getDao().setActiveSessionUser(-1L)
-                        val revokedMsg = "هذا الجهاز تم إبطاله أمنياً للحساب (${user.fullName})."
-                        postMessage(revokedMsg, isError = true)
-                        onError(revokedMsg)
-                        return@launch
-                    }
-                    if (com.example.util.AuthSecurityManager.isTwoFactorRequiredForLogin(app, user.userCode, deviceId)) {
-                        repository.getDao().setActiveSessionUser(-1L)
-                        com.example.util.AuthSecurityManager.clearFailedLoginAttempts(app, cleanIdentity)
-                        twoFactorPendingUser.value = user
-                        postMessage("تم ربط الجهاز ومزامنة الحساب. يرجى إدخال رمز المصادقة الثنائية (2FA) لإكمال الدخول.")
-                        return@launch
-                    }
-                    DatabaseBackupManager.saveLocalSnapshot(app, repository.getDao())
-                    completeAuthenticatedSessionLogin(
-                        user = user,
-                        method = "GOOGLE_DEVICE_LINK_PASSWORD",
-                        bindBiometricIfFirstOrSameUser = true
-                    ) { finalAuthenticated ->
-                        postMessage("تم ربط الجهاز ومزامنة الحسابات والدخول باسم (${finalAuthenticated.fullName}) بنجاح!")
-                        onSuccess(finalAuthenticated)
-                    }
-                } else {
-                    val matchedAccount = repository.findUserByIdentity(cleanIdentity)
-                    val errMsg = when {
-                        matchedAccount != null -> lookupError ?: "كلمة المرور غير صحيحة للحساب ($cleanIdentity)."
-                        !lookupError.isNullOrBlank() -> lookupError
-                        else -> "تم ربط حساب Google (${email ?: uid}) ولكن لم يتم العثور على الحساب ($cleanIdentity) على السيرفر المركزي."
-                    }
-                    if (matchedAccount != null) {
-                        com.example.util.AuthSecurityManager.recordFailedLoginAttempt(
-                            context = app,
-                            identity = cleanIdentity,
-                            matchedUserCode = matchedAccount.userCode,
-                            reason = errMsg
-                        )
-                    }
-                    postMessage(errMsg, isError = true)
-                    onError(errMsg)
-                }
-            } finally {
-                com.example.util.UserSessionManager.suppressDestructiveResetOnSwitch = false
             }
         }
     }

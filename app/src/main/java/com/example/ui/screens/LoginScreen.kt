@@ -238,25 +238,10 @@ fun LoginScreen(
     var pendingApprovalBanner by remember { mutableStateOf<String?>(null) }
     var isCredentialsSubmitting by remember { mutableStateOf(false) }
     var isCheckingApproval by remember { mutableStateOf(false) }
-    var needsGoogleLinkForCredentials by remember { mutableStateOf(false) }
-    var isGoogleLinkingForLogin by remember { mutableStateOf(false) }
+    var isGoogleSigningIn by remember { mutableStateOf(false) }
 
     val loginScreenContext = LocalContext.current
     val loginCoroutineScope = rememberCoroutineScope()
-    val loginCredentialManager = remember(loginScreenContext) { CredentialManager.create(loginScreenContext) }
-    var firebaseAuthUser by remember { mutableStateOf(runCatching { Firebase.auth.currentUser }.getOrNull()) }
-    DisposableEffect(Unit) {
-        val authInstance = runCatching { Firebase.auth }.getOrNull()
-        val listener = com.google.firebase.auth.FirebaseAuth.AuthStateListener { auth ->
-            firebaseAuthUser = auth.currentUser
-        }
-        authInstance?.addAuthStateListener(listener)
-        onDispose {
-            authInstance?.removeAuthStateListener(listener)
-        }
-    }
-    val isCloudLinked = firebaseAuthUser != null && firebaseAuthUser?.isAnonymous == false
-    val linkedGoogleEmail = firebaseAuthUser?.email.orEmpty()
 
     // State for Forgot Password & Account Recovery Modal
     var showForgotPasswordDialog by remember { mutableStateOf(false) }
@@ -282,7 +267,7 @@ fun LoginScreen(
     LaunchedEffect(twoFactorPendingUser) {
         if (twoFactorPendingUser != null) {
             isCredentialsSubmitting = false
-            isGoogleLinkingForLogin = false
+            isGoogleSigningIn = false
             twoFactorCodeInput = ""
             twoFactorError = null
         }
@@ -307,78 +292,9 @@ fun LoginScreen(
     val haptic = LocalHapticFeedback.current
     val isDark = PmpThemeController.isDarkModeActive
 
-    val triggerGoogleLinkAndResume = {
-        if (!isGoogleLinkingForLogin && !isCredentialsSubmitting) {
-            focusManager.clearFocus()
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            isGoogleLinkingForLogin = true
-            errorMessage = null
-            pendingApprovalBanner = null
-            val resolvedIdentity = usernameInput.trim().ifBlank { emailInput.trim() }
-            onGoogleSignInClicked(
-                context = loginScreenContext,
-                credentialManager = loginCredentialManager,
-                onAuthSuccess = {
-                    val fbUser = runCatching { Firebase.auth.currentUser }.getOrNull()
-                    if (fbUser != null) {
-                        if (resolvedIdentity.isNotBlank() && password.length >= 4) {
-                            viewModel.linkGoogleAccountAndResumeCredentialLogin(
-                                uid = fbUser.uid,
-                                email = fbUser.email,
-                                displayName = fbUser.displayName,
-                                identity = resolvedIdentity,
-                                passwordOrPin = password,
-                                onSuccess = {
-                                    isGoogleLinkingForLogin = false
-                                    needsGoogleLinkForCredentials = false
-                                    onLoginSuccess()
-                                },
-                                onFallbackGooglePending = { pendingMsg ->
-                                    isGoogleLinkingForLogin = false
-                                    pendingApprovalBanner = pendingMsg
-                                },
-                                onError = { err ->
-                                    isGoogleLinkingForLogin = false
-                                    errorMessage = err
-                                }
-                            )
-                        } else {
-                            viewModel.bindFirebaseGoogleUser(
-                                uid = fbUser.uid,
-                                email = fbUser.email,
-                                displayName = fbUser.displayName,
-                                onApprovedSuccess = {
-                                    isGoogleLinkingForLogin = false
-                                    needsGoogleLinkForCredentials = false
-                                    onLoginSuccess()
-                                },
-                                onPendingApproval = { pendingMsg ->
-                                    isGoogleLinkingForLogin = false
-                                    pendingApprovalBanner = pendingMsg
-                                }
-                            )
-                        }
-                    } else {
-                        isGoogleLinkingForLogin = false
-                        errorMessage = "تعذر إتمام الربط بحساب Google. يرجى المحاولة مرة أخرى."
-                    }
-                },
-                onAuthError = { errMsg ->
-                    isGoogleLinkingForLogin = false
-                    errorMessage = errMsg
-                },
-                scope = loginCoroutineScope,
-                onAuthCancelled = {
-                    isGoogleLinkingForLogin = false
-                }
-            )
-        }
-    }
-
     val submitCredentialsLogin = {
         focusManager.clearFocus()
         errorMessage = null
-        needsGoogleLinkForCredentials = false
         pendingApprovalBanner = null
         val resolvedIdentity = usernameInput.trim().ifBlank { emailInput.trim() }
         isCredentialsSubmitting = true
@@ -387,16 +303,10 @@ fun LoginScreen(
             passwordOrPin = password,
             onSuccess = {
                 isCredentialsSubmitting = false
-                needsGoogleLinkForCredentials = false
                 onLoginSuccess()
             },
             onError = { err ->
                 isCredentialsSubmitting = false
-                errorMessage = err
-            },
-            onGoogleCloudLinkRequired = { err ->
-                isCredentialsSubmitting = false
-                needsGoogleLinkForCredentials = true
                 errorMessage = err
             }
         )
@@ -708,7 +618,6 @@ fun LoginScreen(
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 selectedAuthTab = idx
                                                 errorMessage = null
-                                                needsGoogleLinkForCredentials = false
                                             }
                                         },
                                     contentAlignment = Alignment.Center
@@ -742,73 +651,6 @@ fun LoginScreen(
                                 val inputFocusedBg = if (isDark) Color.White.copy(alpha = 0.11f) else Color.White.copy(alpha = 0.92f)
                                 val inputBorderColor = if (isDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.85f)
 
-                                // Compact Device Cloud-Link Status Pill (Helps fresh devices link once seamlessly)
-                                AnimatedVisibility(visible = !needsGoogleLinkForCredentials) {
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (isCloudLinked) {
-                                            Color(0xFF10B981).copy(alpha = if (isDark) 0.16f else 0.12f)
-                                        } else {
-                                            Color(0xFF3B82F6).copy(alpha = if (isDark) 0.18f else 0.10f)
-                                        },
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (isCloudLinked) Color(0xFF10B981).copy(alpha = 0.40f)
-                                            else Color(0xFF3B82F6).copy(alpha = 0.35f)
-                                        ),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("cloud_link_status_chip")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                modifier = Modifier.weight(1f)
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (isCloudLinked) Icons.Default.CloudDone else Icons.Default.CloudOff,
-                                                    contentDescription = null,
-                                                    tint = if (isCloudLinked) Color(0xFF059669) else Color(0xFF2563EB),
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Text(
-                                                    text = if (isCloudLinked) {
-                                                        "السحابة متصلة (${linkedGoogleEmail.ifBlank { "Google" }})"
-                                                    } else {
-                                                        "جهاز جديد؟ اربط بـ Google مرة واحدة لمزامنة الحسابات"
-                                                    },
-                                                    color = if (isDark) Color(0xFFE2E8F0) else Color(0xFF1E293B),
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = if (isGoogleLinkingForLogin) "جاري الربط..." else if (isCloudLinked) "تبديل" else "ربط الآن",
-                                                color = if (isCloudLinked) Color(0xFF059669) else Color(0xFF2563EB),
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .clickable(enabled = !isGoogleLinkingForLogin) {
-                                                        triggerGoogleLinkAndResume()
-                                                    }
-                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                                                    .testTag("cloud_chip_link_action")
-                                            )
-                                        }
-                                    }
-                                }
-
                                 // Unified Email or Username Input Field
                                 Column {
                                     Text(
@@ -824,7 +666,6 @@ fun LoginScreen(
                                             emailInput = it
                                             usernameInput = it
                                             errorMessage = null
-                                            needsGoogleLinkForCredentials = false
                                             pendingApprovalBanner = null
                                         },
                                         placeholder = {
@@ -905,7 +746,6 @@ fun LoginScreen(
                                         onValueChange = {
                                             password = it
                                             errorMessage = null
-                                            needsGoogleLinkForCredentials = false
                                             pendingApprovalBanner = null
                                         },
                                         placeholder = {
@@ -1089,67 +929,34 @@ fun LoginScreen(
                                     }
                                 }
 
-                                // Error Message Banner (With 1-Tap Google Link & Resume Button when needed on fresh devices)
+                                // Error Message Banner
                                 AnimatedVisibility(visible = errorMessage != null) {
-                                    val bannerModifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(
-                                            if (needsGoogleLinkForCredentials) Color(0xFFFFFBEB).copy(alpha = if (isDark) 0.16f else 0.92f)
-                                            else PmpRed.copy(alpha = 0.10f)
-                                        )
-                                        .border(
-                                            1.1.dp,
-                                            if (needsGoogleLinkForCredentials) Color(0xFFD97706).copy(alpha = 0.55f)
-                                            else PmpRed.copy(alpha = 0.35f),
-                                            RoundedCornerShape(14.dp)
-                                        )
-                                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                                        .let { baseMod ->
-                                            if (needsGoogleLinkForCredentials) baseMod.testTag("google_link_required_banner")
-                                            else baseMod.testTag("login_error_banner")
-                                        }
-                                    Box(modifier = bannerModifier) {
-                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Row(
-                                                verticalAlignment = Alignment.Top,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (needsGoogleLinkForCredentials) Icons.Default.CloudSync else Icons.Default.ErrorOutline,
-                                                    contentDescription = null,
-                                                    tint = if (needsGoogleLinkForCredentials) Color(0xFFB45309) else PmpRed,
-                                                    modifier = Modifier.size(19.dp)
-                                                )
-                                                Text(
-                                                    text = errorMessage.orEmpty(),
-                                                    color = if (needsGoogleLinkForCredentials) {
-                                                        if (isDark) Color(0xFFFDE68A) else Color(0xFF92400E)
-                                                    } else PmpRed,
-                                                    fontSize = 12.sp,
-                                                    lineHeight = 17.sp,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                            }
-                                            if (needsGoogleLinkForCredentials) {
-                                                GlassButton(
-                                                    text = when {
-                                                        isGoogleLinkingForLogin -> "جاري ربط Google ومزامنة الحسابات..."
-                                                        isCloudLinked -> "تبديل حساب Google ومتابعة الدخول"
-                                                        else -> "ربط الجهاز عبر Google ومتابعة الدخول"
-                                                    },
-                                                    icon = Icons.Default.Login,
-                                                    gradient = Brush.horizontalGradient(
-                                                        listOf(Color(0xFF2563EB), Color(0xFF4F46E5))
-                                                    ),
-                                                    enabled = !isGoogleLinkingForLogin && !isCredentialsSubmitting,
-                                                    onClick = { triggerGoogleLinkAndResume() },
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .height(44.dp)
-                                                        .testTag("link_google_and_continue_button")
-                                                )
-                                            }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(PmpRed.copy(alpha = 0.10f))
+                                            .border(1.1.dp, PmpRed.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                                            .testTag("login_error_banner")
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.Top,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.ErrorOutline,
+                                                contentDescription = null,
+                                                tint = PmpRed,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                            Text(
+                                                text = errorMessage.orEmpty(),
+                                                color = PmpRed,
+                                                fontSize = 12.sp,
+                                                lineHeight = 17.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
                                         }
                                     }
                                 }
@@ -1260,7 +1067,6 @@ fun LoginScreen(
                                     animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
                                     label = "BiometricCircleScale"
                                 )
-                                var isGoogleSigningIn by remember { mutableStateOf(false) }
 
                                 Row(
                                     modifier = Modifier
@@ -1284,7 +1090,6 @@ fun LoginScreen(
                                                 }
                                                 if (fragmentActivity != null) {
                                                     errorMessage = null
-                                                    needsGoogleLinkForCredentials = false
                                                     BiometricAuthHelper.authenticate(
                                                         activity = fragmentActivity,
                                                         title = "تسجيل الدخول بالبصمة",
@@ -1348,50 +1153,45 @@ fun LoginScreen(
                                     ) {
                                         GoogleIdentityLogoButton(
                                             onAuthSuccess = {
-                                                if (isGoogleSigningIn || isGoogleLinkingForLogin) return@GoogleIdentityLogoButton
+                                                if (isGoogleSigningIn) return@GoogleIdentityLogoButton
                                                 isGoogleSigningIn = true
-                                                val fbUser = Firebase.auth.currentUser
-                                                val resolvedIdentity = usernameInput.trim().ifBlank { emailInput.trim() }
+                                                errorMessage = null
+                                                pendingApprovalBanner = null
+                                                val fbUser = runCatching { Firebase.auth.currentUser }.getOrNull()
                                                 if (fbUser != null) {
-                                                    if (needsGoogleLinkForCredentials && resolvedIdentity.isNotBlank() && password.length >= 4) {
-                                                        viewModel.linkGoogleAccountAndResumeCredentialLogin(
-                                                            uid = fbUser.uid,
-                                                            email = fbUser.email,
-                                                            displayName = fbUser.displayName,
-                                                            identity = resolvedIdentity,
-                                                            passwordOrPin = password,
-                                                            onSuccess = {
-                                                                isGoogleSigningIn = false
-                                                                needsGoogleLinkForCredentials = false
-                                                                onLoginSuccess()
-                                                            },
-                                                            onFallbackGooglePending = { pendingMsg ->
-                                                                isGoogleSigningIn = false
-                                                                pendingApprovalBanner = pendingMsg
-                                                            },
-                                                            onError = { err ->
-                                                                isGoogleSigningIn = false
-                                                                errorMessage = err
-                                                            }
-                                                        )
-                                                    } else {
-                                                        viewModel.bindFirebaseGoogleUser(
-                                                            uid = fbUser.uid,
-                                                            email = fbUser.email,
-                                                            displayName = fbUser.displayName,
-                                                            onApprovedSuccess = {
-                                                                isGoogleSigningIn = false
-                                                                needsGoogleLinkForCredentials = false
-                                                                onLoginSuccess()
-                                                            },
-                                                            onPendingApproval = { pendingMsg ->
-                                                                isGoogleSigningIn = false
-                                                                pendingApprovalBanner = pendingMsg
-                                                            }
-                                                        )
-                                                    }
+                                                    viewModel.bindFirebaseGoogleUser(
+                                                        uid = fbUser.uid,
+                                                        email = fbUser.email,
+                                                        displayName = fbUser.displayName,
+                                                        isEmailVerified = fbUser.isEmailVerified,
+                                                        onApprovedSuccess = {
+                                                            isGoogleSigningIn = false
+                                                            onLoginSuccess()
+                                                        },
+                                                        onRejected = { errMsg ->
+                                                            signOutFromFirebaseAndCredentials(
+                                                                context = loginScreenContext,
+                                                                onSignOutComplete = {
+                                                                    isGoogleSigningIn = false
+                                                                    errorMessage = errMsg
+                                                                },
+                                                                scope = loginCoroutineScope
+                                                            )
+                                                        },
+                                                        onPendingApproval = { errMsg ->
+                                                            signOutFromFirebaseAndCredentials(
+                                                                context = loginScreenContext,
+                                                                onSignOutComplete = {
+                                                                    isGoogleSigningIn = false
+                                                                    errorMessage = errMsg
+                                                                },
+                                                                scope = loginCoroutineScope
+                                                            )
+                                                        }
+                                                    )
                                                 } else {
                                                     isGoogleSigningIn = false
+                                                    errorMessage = "تعذر التحقق من حساب Google. يرجى المحاولة مرة أخرى."
                                                 }
                                             },
                                             onAuthError = { errMsg ->

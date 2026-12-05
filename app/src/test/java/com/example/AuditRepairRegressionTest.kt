@@ -84,20 +84,30 @@ class AuditRepairRegressionTest {
             )
         )
 
-        // Attacker signs in with Google using ahmed@attacker.example: must NOT bind to local @ahmed
+        // Attacker signs in with Google using ahmed@attacker.example: must be rejected with zero DB writes
+        val beforeCount = dao.getAllUserAccounts().first().size
         val attackerRes = repo.bindFirebaseUserSession(
             uid = "evil-uid-999",
             email = "ahmed@attacker.example",
             displayName = "Attacker"
         )
         assertTrue(
-            "Cross-domain username match must require manager approval instead of auto-binding",
-            attackerRes is GoogleSignInBindingResult.PendingApproval
+            "Unregistered or cross-domain email must be rejected cleanly",
+            attackerRes is GoogleSignInBindingResult.RejectedUnregistered
+        )
+        assertEquals(
+            PmpRepository.UNAUTHORIZED_GOOGLE_MESSAGE,
+            (attackerRes as GoogleSignInBindingResult.RejectedUnregistered).message
+        )
+        assertEquals(
+            "Unregistered Google Sign-In must not insert any local account",
+            beforeCount,
+            dao.getAllUserAccounts().first().size
         )
         val original = dao.getAllUserAccounts().first().first { it.userCode == "USR-AHM-01" }
         assertEquals("", original.remoteServerId)
 
-        // Approved user whose verified phoneOrEmail matches binds cleanly
+        // Approved user whose verified phoneOrEmail matches binds strictly read-only without role overwrite
         dao.insertUserAccount(
             UserAccountEntity(
                 userCode = "USR-SAR-02",
@@ -120,7 +130,13 @@ class AuditRepairRegressionTest {
             displayName = "Sara Sales"
         )
         assertTrue(legitimateRes is GoogleSignInBindingResult.Approved)
-        assertEquals("USR-SAR-02", (legitimateRes as GoogleSignInBindingResult.Approved).account.userCode)
+        val approved = (legitimateRes as GoogleSignInBindingResult.Approved).account
+        assertEquals("USR-SAR-02", approved.userCode)
+        val storedSara = dao.getAllUserAccounts().first().first { it.userCode == "USR-SAR-02" }
+        assertEquals("مندوب مبيعات", storedSara.role)
+        assertEquals("المبيعات,العملاء", storedSara.permissions)
+        assertEquals("APPROVED_BY_MANAGER", storedSara.syncStatus)
+        assertEquals("", storedSara.remoteServerId)
     }
 
     @Test
@@ -592,13 +608,18 @@ class AuditRepairRegressionTest {
     }
 
     @Test
-    fun `multi-device login recovery uses CloudAuthRequiredException without lockout penalty and exposes 1-tap Google link resume`() = runBlocking {
-        val exDefault = com.example.data.remote.CloudAuthRequiredException("Device not linked")
+    fun `direct credential login removes forced Google linking and enforces strict Google Sign-In whitelist`() = runBlocking {
+        val exDefault = com.example.data.remote.CloudAuthRequiredException("Cloud session unavailable")
         assertFalse(exDefault.requiresAccountSwitch)
         val exSwitch = com.example.data.remote.CloudAuthRequiredException("Unauthorized account", requiresAccountSwitch = true)
         assertTrue(exSwitch.requiresAccountSwitch)
 
         val cloudErp = resolveRepoFile("app/src/main/java/com/example/data/remote/CloudErpSyncRepository.kt").readText(Charsets.UTF_8)
+        assertTrue(cloudErp.contains("suspend fun verifyWhitelistedGoogleUserInCloud("))
+        assertFalse(
+            "First-user admin self-promotion bypass must be removed",
+            cloudErp.contains("ownerConfirmedMissing && !existingAccess.exists")
+        )
         val findFnStart = cloudErp.indexOf("suspend fun findAndAuthenticateUserInCloud(")
         assertTrue(findFnStart >= 0)
         val findFnSlice = cloudErp.substring(findFnStart, minOf(cloudErp.length, findFnStart + 6500))
@@ -610,17 +631,26 @@ class AuditRepairRegressionTest {
         assertTrue(findFnSlice.contains("get(Source.SERVER)"))
 
         val vmSrc = resolveRepoFile("app/src/main/java/com/example/ui/viewmodel/PmpViewModel.kt").readText(Charsets.UTF_8)
-        assertTrue(vmSrc.contains("onGoogleCloudLinkRequired: (String) -> Unit = {}"))
-        assertTrue(vmSrc.contains("if (matchedAccount == null && !cloudAuthRequiredError.isNullOrBlank())"))
-        assertTrue(vmSrc.contains("fun linkGoogleAccountAndResumeCredentialLogin("))
-        assertTrue(vmSrc.contains("method = \"GOOGLE_DEVICE_LINK_PASSWORD\""))
+        assertFalse("Forced Google link callback must be removed from loginWithCredentials", vmSrc.contains("onGoogleCloudLinkRequired"))
+        assertFalse("Forced Google link helper must be removed", vmSrc.contains("fun linkGoogleAccountAndResumeCredentialLogin("))
+        assertTrue(vmSrc.contains("cloudErpSyncRepo.verifyWhitelistedGoogleUserInCloud("))
+        assertTrue(vmSrc.contains("is GoogleSignInBindingResult.RejectedUnregistered ->"))
 
         val loginSrc = resolveRepoFile("app/src/main/java/com/example/ui/screens/LoginScreen.kt").readText(Charsets.UTF_8)
-        assertTrue(loginSrc.contains("testTag(\"cloud_link_status_chip\")"))
-        assertTrue(loginSrc.contains("testTag(\"google_link_required_banner\")"))
-        assertTrue(loginSrc.contains("testTag(\"link_google_and_continue_button\")"))
+        assertFalse(loginSrc.contains("cloud_link_status_chip"))
+        assertFalse(loginSrc.contains("google_link_required_banner"))
+        assertFalse(loginSrc.contains("link_google_and_continue_button"))
+        assertFalse(loginSrc.contains("جهاز جديد؟ اربط بـ Google"))
         assertTrue(loginSrc.contains("testTag(\"google_sign_in_button\")"))
-        assertTrue(loginSrc.contains("viewModel.linkGoogleAccountAndResumeCredentialLogin("))
+        assertTrue(loginSrc.contains("signOutFromFirebaseAndCredentials("))
+
+        val rulesSrc = resolveRepoFile("firestore.rules").readText(Charsets.UTF_8)
+        assertFalse(
+            "Unprivileged pre-owner lock self-promotion loophole must not exist in firestore.rules",
+            rulesSrc.contains("!exists(ownerLockPath(clusterCode))")
+        )
+        assertTrue(rulesSrc.contains("function canWritePrivilegedLinkedRole("))
+        assertTrue(rulesSrc.contains("isPrivilegedArabicOrEnRole(data.role)"))
 
         // Verify employee account synced into Room authenticates cleanly via username/email + PIN
         val database = createInMemoryDb()
@@ -642,7 +672,7 @@ class AuditRepairRegressionTest {
             )
         )
         val authRes = repo.authenticateUserCredentials("ahmed", "4321")
-        assertTrue("Synced employee account should authenticate on secondary device", authRes.isSuccess)
+        assertTrue("Synced employee account should authenticate cleanly", authRes.isSuccess)
         assertEquals("USR-EMP-2", authRes.getOrThrow().userCode)
     }
 }

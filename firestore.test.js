@@ -188,10 +188,38 @@ test("9. Zero-Trust: Unauthenticated and non-member callers are denied on ERP cl
   await assertFails(unauthDb.collection("system_config").doc("app_version").set({ versionCode: 99 }));
 });
 
-test("10. Initial Admin Bootstrap locks down after first owner; intruder cannot self-promote to ADMIN", async () => {
-  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { email: "admin@pmp.sd", email_verified: true }).firestore();
-  const cAdmin = adminDb.collection("erp_clusters").doc(CLUSTER);
+test("10. Unprivileged users cannot self-promote to ADMIN even before cluster_owner exists; only verified bootstrap admin succeeds", async () => {
+  const intruderDb = testEnv.authenticatedContext(INTRUDER_UID, { email: "hacker@evil.com", email_verified: true }).firestore();
 
+  // Intruder cannot self-promote to ADMIN on unseeded cluster_members, cluster_owner, or linked_accounts
+  await assertFails(
+    intruderDb.collection("erp_clusters").doc(CLUSTER).collection("cluster_members").doc(INTRUDER_UID).set({
+      uid: INTRUDER_UID,
+      userCode: "USR-HACK",
+      roleKey: "ADMIN",
+      branch: "ALL",
+      active: true,
+    })
+  );
+  await assertFails(
+    intruderDb.collection("erp_clusters").doc(CLUSTER).collection("system_metadata").doc("cluster_owner").set({
+      ownerUid: INTRUDER_UID,
+    })
+  );
+  await assertFails(
+    intruderDb.collection("linked_accounts").doc("USR-HACK").set(
+      validLinkedAccountPayload({
+        userCode: "USR-HACK",
+        ownerId: INTRUDER_UID,
+        linkedUid: INTRUDER_UID,
+        role: "admin",
+      })
+    )
+  );
+
+  // Verified bootstrap admin succeeds cleanly
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { email: "admin@pmp-paints.com", email_verified: true }).firestore();
+  const cAdmin = adminDb.collection("erp_clusters").doc(CLUSTER);
   await assertSucceeds(
     cAdmin.collection("cluster_members").doc(ADMIN_UID).set({
       uid: ADMIN_UID,
@@ -202,17 +230,6 @@ test("10. Initial Admin Bootstrap locks down after first owner; intruder cannot 
     })
   );
   await assertSucceeds(cAdmin.collection("system_metadata").doc("cluster_owner").set({ ownerUid: ADMIN_UID }));
-
-  const intruderDb = testEnv.authenticatedContext(INTRUDER_UID, { email: "hacker@evil.com", email_verified: true }).firestore();
-  await assertFails(
-    intruderDb.collection("erp_clusters").doc(CLUSTER).collection("cluster_members").doc(INTRUDER_UID).set({
-      uid: INTRUDER_UID,
-      userCode: "USR-HACK",
-      roleKey: "ADMIN",
-      branch: "ALL",
-      active: true,
-    })
-  );
 });
 
 test("11. Verified email_directory claim enforces exact Admin-assigned role & blocks role tampering", async () => {

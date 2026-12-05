@@ -408,6 +408,10 @@ service cloud.firestore {
         return isNonAnonymousAuth() && resource != null && resource.data.linkedUid == request.auth.uid;
       }
 
+      function canWritePrivilegedLinkedRole() {
+        return isClusterAdmin('PMP-ERP-MAIN-CLUSTER');
+      }
+
       function isValidLinkedAccountCreate(docId) {
         let data = request.resource.data;
         let allowedKeys = [
@@ -428,6 +432,8 @@ service cloud.firestore {
           isNonEmptyString(data.fullName, 120) &&
           isNonEmptyString(data.username, 60) &&
           isNonEmptyString(data.role, 80) &&
+          (!isPrivilegedArabicOrEnRole(data.role) || canWritePrivilegedLinkedRole()) &&
+          (!hasForbiddenAdminPermissions(data) || canWritePrivilegedLinkedRole()) &&
           isNonEmptyString(data.branch, 100) &&
           isOptionalString(data.permissions, 2000) &&
           isNonEmptyString(data.serverSyncToken, 120) &&
@@ -461,6 +467,8 @@ service cloud.firestore {
           isNonEmptyString(data.fullName, 120) &&
           isNonEmptyString(data.username, 60) &&
           isNonEmptyString(data.role, 80) &&
+          (!isPrivilegedArabicOrEnRole(data.role) || canWritePrivilegedLinkedRole()) &&
+          (!hasForbiddenAdminPermissions(data) || canWritePrivilegedLinkedRole()) &&
           isNonEmptyString(data.branch, 100) &&
           isOptionalString(data.permissions, 2000) &&
           isNonEmptyString(data.serverSyncToken, 120) &&
@@ -1040,7 +1048,7 @@ service cloud.firestore {
     match /erp_clusters/{clusterCode} {
       allow get, list: if isNonAnonymousAuth() && isValidCluster(clusterCode) && isActiveClusterMember(clusterCode);
       allow create: if isNonAnonymousAuth() && isValidCluster(clusterCode) && isReasonablePayload() &&
-        (!exists(ownerLockPath(clusterCode)) || isClusterAdmin(clusterCode));
+        (isBootstrapAdminEmail() || isClusterAdmin(clusterCode));
       allow update: if isNonAnonymousAuth() && isValidCluster(clusterCode) && isReasonablePayload() && isClusterAdmin(clusterCode);
       allow delete: if isNonAnonymousAuth() && isValidId(clusterCode) && isClusterAdmin(clusterCode);
     }
@@ -1057,7 +1065,9 @@ service cloud.firestore {
       return ('active' in dir) && dir.active == true &&
         ('email' in dir) && (dir.email is string) &&
         dir.email.lower() == request.auth.token.email.lower() &&
-        ('roleKey' in dir) && d.roleKey == dir.roleKey &&
+        ('roleKey' in dir) &&
+        dir.roleKey in ['MANAGER', 'ACCOUNTANT', 'DEPUTY_ACCOUNTANT', 'EMPLOYEE'] &&
+        d.roleKey == dir.roleKey &&
         d.active == true &&
         (!('branch' in dir) || (('branch' in d) && d.branch == dir.branch)) &&
         (!('permissions' in dir) || (('permissions' in d) && d.permissions == dir.permissions)) &&
@@ -1094,9 +1104,8 @@ service cloud.firestore {
       return request.auth.uid == memberUid &&
         ('uid' in d) && d.uid == request.auth.uid && (
           (d.roleKey == 'ADMIN' && d.active == true && (
-            !exists(ownerLockPath(clusterCode)) ||
-            isOwnerLockHolder(clusterCode) ||
-            isBootstrapAdminEmail()
+            isBootstrapAdminEmail() ||
+            (hasTokenRoleClaimTrusted(clusterCode) && request.auth.token.roleKey == 'ADMIN')
           )) ||
           canSelfClaimFromEmailDirectory(clusterCode)
         );
@@ -1216,8 +1225,8 @@ service cloud.firestore {
       allow list: if isNonAnonymousAuth() && isValidCluster(clusterCode) && isClusterAdmin(clusterCode);
       allow create: if isNonAnonymousAuth() && isValidCluster(clusterCode) &&
         isReasonablePayload() && (
-          !exists(ownerLockPath(clusterCode)) ||
-          isBootstrapAdminEmail()
+          isBootstrapAdminEmail() ||
+          (hasTokenRoleClaimTrusted(clusterCode) && request.auth.token.roleKey == 'ADMIN')
         ) &&
         ('ownerUid' in request.resource.data) &&
         request.resource.data.ownerUid == request.auth.uid &&

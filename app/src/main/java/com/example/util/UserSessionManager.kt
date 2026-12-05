@@ -227,6 +227,11 @@ class UserSessionManager(
                 val active = doc.getBoolean("active") ?: true
                 val serverSyncToken = doc.getString("serverSyncToken") ?: ""
 
+                if (!active) {
+                    Log.w(TAG, "Ignoring inactive Firestore linked_account ($userCode) for UID: $uid")
+                    return@withContext Result.success(null)
+                }
+
                 // Never hijack an active session belonging to a different employee
                 val isSameAsActiveSession = activeSessionUserCode.isBlank() ||
                     activeSessionUserCode.equals(userCode, ignoreCase = true) ||
@@ -244,8 +249,8 @@ class UserSessionManager(
                         branch = branch,
                         permissions = permissions,
                         serverSyncToken = serverSyncToken.ifBlank { existing.serverSyncToken },
-                        remoteServerId = uid,
-                        syncStatus = "LINKED",
+                        remoteServerId = existing.remoteServerId.ifBlank { uid },
+                        syncStatus = existing.syncStatus.ifBlank { "APPROVED_BY_MANAGER" },
                         active = active,
                         isCurrentSession = if (isSameAsActiveSession) existing.isCurrentSession else false
                     )
@@ -261,7 +266,7 @@ class UserSessionManager(
                         permissions = permissions,
                         serverSyncToken = serverSyncToken.ifBlank { "SYNC-${System.currentTimeMillis()}" },
                         remoteServerId = uid,
-                        syncStatus = "LINKED",
+                        syncStatus = "APPROVED_BY_MANAGER",
                         active = active,
                         isCurrentSession = false
                     )

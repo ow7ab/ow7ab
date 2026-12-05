@@ -80,6 +80,13 @@ class CloudAuthRequiredException(
     val requiresAccountSwitch: Boolean = false
 ) : Exception(message)
 
+data class CloudGoogleWhitelistResult(
+    val serverChecked: Boolean = false,
+    val isWhitelistedAndActive: Boolean = false,
+    val account: UserAccountEntity? = null,
+    val refusalReason: String? = null
+)
+
 class CloudErpSyncRepository(
     private val firestore: FirebaseFirestore,
     private val databaseId: String = "ai-studio-android-glassdro-d6052420-cbc0-47dd-8cdd-8caa5e6a7248"
@@ -1029,21 +1036,15 @@ class CloudErpSyncRepository(
             val ownerResult = runCatching { ownerRef.get(Source.SERVER).await() }
             val ownerSnap = ownerResult.getOrNull()
             val ownerExists = ownerSnap != null && ownerSnap.exists()
-            val ownerConfirmedMissing = ownerResult.isSuccess && (ownerSnap == null || !ownerSnap.exists())
             val ownerUid = ownerSnap?.getString("ownerUid")?.trim().orEmpty()
 
             val isVerifiedBootstrapEmail = currentUser.isEmailVerified &&
                 (resolvedEmail == "oaw7ab@gmail.com" || resolvedEmail == "admin@pmp-paints.com")
 
-            val matchesAdminAccount = account?.isSuperAdminAccount() == true ||
-                account?.isSystemManager() == true ||
-                account?.userCode == "USR-ADMIN" ||
-                account?.userCode == "USR-HQ-001" ||
-                account?.username.equals("admin", ignoreCase = true)
-
+            // Strictly disallow client-side ADMIN escalation via ownerConfirmedMissing or local account flags;
+            // ADMIN membership is restricted to server-verified bootstrap email or existing cluster_owner UID.
             val canBootstrapAdmin = isVerifiedBootstrapEmail ||
-                ownerUid == cleanUid ||
-                (ownerConfirmedMissing && !existingAccess.exists && (matchesAdminAccount || resolvedEmail == "oaw7ab@gmail.com" || resolvedEmail == "admin@pmp-paints.com"))
+                (ownerUid.isNotBlank() && ownerUid == cleanUid)
 
             if (canBootstrapAdmin) {
                 val adminCode = account?.let { safeId(it.userCode, "USR-ADMIN") } ?: "USR-ADMIN"
@@ -1059,7 +1060,7 @@ class CloudErpSyncRepository(
                     ),
                     SetOptions.merge()
                 ).await()
-                if (!ownerExists) {
+                if (!ownerExists && isVerifiedBootstrapEmail) {
                     runCatching {
                         ownerRef.set(
                             mapOf(
@@ -1086,41 +1087,36 @@ class CloudErpSyncRepository(
                 return@withContext existingAccess
             }
 
-            // Self-claiming from email_directory requires verified email per firestore.rules (hasVerifiedEmail)
+            // Self-claiming from email_directory requires verified email AND server-assigned roleKey (never ADMIN or local client role fallback)
             if (currentUser.isEmailVerified && resolvedEmail.contains("@")) {
                 val emailKey = buildEmailDirectoryKey(resolvedEmail)
                 val dirSnap = runCatching {
                     cRef.collection("email_directory").document(emailKey).get(Source.SERVER).await()
                 }.getOrNull()
                 if (dirSnap != null && dirSnap.exists()) {
-                    val isDirActive = dirSnap.getBoolean("active") != false
-                    if (isDirActive) {
-                        val fallbackCode = account?.let { safeId(it.userCode, "USR-${it.id}") } ?: "EMP-${cleanUid.take(6)}"
-                        val fallbackRoleKey = account?.let { resolveCanonicalRbacTier(it) } ?: "EMPLOYEE"
-                        val dirUserCode = dirSnap.get("userCode") as? String
-                        val resolvedCode = dirUserCode ?: fallbackCode
-                        val resolvedRole = (dirSnap.safeString("roleKey") ?: fallbackRoleKey)
-                            .trim()
-                            .uppercase(Locale.ROOT)
-                            .takeIf { it in VALID_RBAC_ROLE_KEYS } ?: "EMPLOYEE"
-                        // Copy email_directory branch/permissions verbatim when present to satisfy firestore.rules exact equality
+                    val isDirActive = dirSnap.getBoolean("active") == true
+                    val serverRoleKey = dirSnap.safeString("roleKey")
+                        ?.trim()
+                        ?.uppercase(Locale.ROOT)
+                        ?.takeIf { it in VALID_RBAC_ROLE_KEYS && it != "ADMIN" }
+                    if (isDirActive && serverRoleKey != null) {
+                        val dirUserCode = dirSnap.safeString("userCode")?.trim().orEmpty()
+                        val resolvedCode = dirUserCode.ifBlank { "EMP-${cleanUid.take(6)}" }
                         val dirBranch = dirSnap.get("branch") as? String
-                        val resolvedBranch = dirBranch ?: normalizeRbacBranch(
-                            account?.branch?.ifBlank { "الخرطوم" } ?: "الخرطوم"
-                        )
+                        val resolvedBranch = dirBranch ?: "الخرطوم"
                         val dirPerms = dirSnap.get("permissions") as? String
-                        val resolvedPerms = dirPerms ?: (account?.permissions ?: "صلاحية العرض")
+                        val resolvedPerms = dirPerms ?: "صلاحية العرض"
                         val payload = buildMap<String, Any> {
                             put("uid", cleanUid)
                             put("emailKey", emailKey)
-                            if (dirUserCode != null || !dirSnap.contains("userCode")) {
-                                put("userCode", resolvedCode)
+                            if (dirSnap.contains("userCode")) {
+                                put("userCode", dirUserCode)
                             }
-                            put("roleKey", resolvedRole)
-                            if (dirBranch != null || !dirSnap.contains("branch")) {
+                            put("roleKey", serverRoleKey)
+                            if (dirBranch != null) {
                                 put("branch", resolvedBranch)
                             }
-                            if (dirPerms != null || !dirSnap.contains("permissions")) {
+                            if (dirPerms != null) {
                                 put("permissions", resolvedPerms)
                             }
                             put("active", true)
@@ -1130,10 +1126,10 @@ class CloudErpSyncRepository(
                         return@withContext ClusterMemberAccess(
                             exists = true,
                             active = true,
-                            roleKey = resolvedRole,
+                            roleKey = serverRoleKey,
                             branch = resolvedBranch,
                             userCode = resolvedCode,
-                            isGlobalBranch = resolvedRole == "ADMIN" || isGlobalBranchScope(resolvedBranch)
+                            isGlobalBranch = isGlobalBranchScope(resolvedBranch)
                         )
                     }
                 }
@@ -1678,14 +1674,143 @@ class CloudErpSyncRepository(
     }
 
     /**
-     * Resolves and authenticates an existing user account directly from Google Cloud Firestore
-     * across all historical clusters and collections. Called during login if the account was registered
-     * on an older APK/release and is not yet in the local database.
+     * Strictly read-only server whitelist verification for Google Sign-In.
+     * Queries Firestore (Source.SERVER) without writing any pending requests or creating accounts.
+     * Rejects unregistered, deleted, pending, or deactivated accounts with zero DB mutations.
      */
+    suspend fun verifyWhitelistedGoogleUserInCloud(
+        clusterCode: String,
+        dao: PmpDao,
+        fbUid: String,
+        fbEmail: String?,
+        isEmailVerified: Boolean
+    ): CloudGoogleWhitelistResult = withContext(Dispatchers.IO) {
+        val cleanEmail = fbEmail?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (fbUid.isBlank() || cleanEmail.isBlank()) {
+            return@withContext CloudGoogleWhitelistResult(
+                serverChecked = true,
+                isWhitelistedAndActive = false,
+                refusalReason = com.example.data.repository.PmpRepository.UNAUTHORIZED_GOOGLE_MESSAGE
+            )
+        }
+        val cleanCluster = safeId(clusterCode, DEFAULT_CLUSTER)
+        val cleanUid = safeId(fbUid, fbUid)
+        val cRef = clusterRef(cleanCluster)
+
+        var serverResponded = false
+        var matchedUserDoc: com.google.firebase.firestore.DocumentSnapshot? = null
+        var dirSnap: com.google.firebase.firestore.DocumentSnapshot? = null
+        var memberSnap: com.google.firebase.firestore.DocumentSnapshot? = null
+
+        val emailKey = buildEmailDirectoryKey(cleanEmail)
+        val dirRes = runCatching { cRef.collection("email_directory").document(emailKey).get(Source.SERVER).await() }
+        if (dirRes.isSuccess) {
+            serverResponded = true
+            dirSnap = dirRes.getOrNull()?.takeIf { it.exists() }
+        }
+
+        val memberRes = runCatching { cRef.collection("cluster_members").document(cleanUid).get(Source.SERVER).await() }
+        if (memberRes.isSuccess) {
+            serverResponded = true
+            memberSnap = memberRes.getOrNull()?.takeIf { it.exists() }
+        }
+
+        val candidateCode = dirSnap?.safeString("userCode")?.trim().orEmpty()
+            .ifBlank { memberSnap?.safeString("userCode")?.trim().orEmpty() }
+
+        if (candidateCode.isNotBlank()) {
+            val uRes = runCatching {
+                cRef.collection("user_accounts").document(safeId(candidateCode, candidateCode)).get(Source.SERVER).await()
+            }
+            if (uRes.isSuccess) {
+                serverResponded = true
+                matchedUserDoc = uRes.getOrNull()?.takeIf { it.exists() }
+            }
+        }
+
+        // Check /linked_accounts read-only if still not located
+        if (matchedUserDoc == null) {
+            val linkedRes = runCatching {
+                firestore.collection("linked_accounts")
+                    .whereEqualTo("linkedUid", fbUid)
+                    .get(Source.SERVER)
+                    .await()
+            }
+            if (linkedRes.isSuccess) {
+                serverResponded = true
+                matchedUserDoc = linkedRes.getOrNull()?.documents?.firstOrNull { it.exists() }
+            }
+        }
+
+        // Bootstrap admin email recovery if user_accounts collection is readable as member/admin
+        val isVerifiedBootstrap = isEmailVerified &&
+            (cleanEmail == "oaw7ab@gmail.com" || cleanEmail == "admin@pmp-paints.com")
+        if (matchedUserDoc == null && isVerifiedBootstrap) {
+            runCatching { ensureOwnClusterMemberRegistration(cleanCluster, null, fbUid, cleanEmail, requireServer = true) }
+            val accListRes = runCatching { cRef.collection("user_accounts").get(Source.SERVER).await() }
+            if (accListRes.isSuccess) {
+                serverResponded = true
+                matchedUserDoc = accListRes.getOrNull()?.documents?.firstOrNull { d ->
+                    val em = d.safeString("phoneOrEmail")?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                    val code = d.safeString("userCode") ?: d.id
+                    em == cleanEmail || (em.isBlank() && (code == "USR-HQ-001" || code == "USR-ADMIN"))
+                }
+            }
+        }
+
+        // If server explicitly responded and confirmed NO active whitelisted entry exists -> reject cleanly
+        val dirActive = dirSnap?.safeBoolean("active") == true
+        val memberActive = memberSnap?.safeBoolean("active") == true
+        if (matchedUserDoc != null && matchedUserDoc!!.exists()) {
+            val doc = matchedUserDoc!!
+            val docEmail = doc.safeString("phoneOrEmail")?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            val docCode = doc.safeString("userCode")?.ifBlank { doc.id } ?: doc.id
+            val docUname = doc.safeString("username").orEmpty()
+            val isDeleted = doc.getBoolean("deleted") == true ||
+                DeletedAccountsRegistry.isDeleted(docCode, docUname, docEmail.ifBlank { cleanEmail })
+            val isActive = doc.safeBoolean("active") == true
+            val syncStatus = doc.safeString("syncStatus").orEmpty()
+            val emailMatches = docEmail.isBlank() || docEmail == cleanEmail || isVerifiedBootstrap
+
+            if (isDeleted || !isActive || syncStatus == "PENDING_MANAGER_APPROVAL" || !emailMatches) {
+                return@withContext CloudGoogleWhitelistResult(
+                    serverChecked = true,
+                    isWhitelistedAndActive = false,
+                    refusalReason = com.example.data.repository.PmpRepository.UNAUTHORIZED_GOOGLE_MESSAGE
+                )
+            }
+
+            // Strictly load read-only profile & permissions from server document (no overwrites!)
+            val hydrated = pullSingleUserAccountFromCloud(cleanCluster, dao, fbUid, cleanEmail)
+            if (hydrated != null && hydrated.active && hydrated.syncStatus != "PENDING_MANAGER_APPROVAL") {
+                return@withContext CloudGoogleWhitelistResult(
+                    serverChecked = true,
+                    isWhitelistedAndActive = true,
+                    account = hydrated
+                )
+            }
+        } else if (dirActive || memberActive) {
+            val hydrated = pullSingleUserAccountFromCloud(cleanCluster, dao, fbUid, cleanEmail)
+            if (hydrated != null && hydrated.active && hydrated.syncStatus != "PENDING_MANAGER_APPROVAL") {
+                return@withContext CloudGoogleWhitelistResult(
+                    serverChecked = true,
+                    isWhitelistedAndActive = true,
+                    account = hydrated
+                )
+            }
+        }
+
+        CloudGoogleWhitelistResult(
+            serverChecked = serverResponded,
+            isWhitelistedAndActive = false,
+            refusalReason = com.example.data.repository.PmpRepository.UNAUTHORIZED_GOOGLE_MESSAGE
+        )
+    }
+
     /**
      * Hydrates the currently signed-in Firebase user's own ERP account from Firestore
-     * (`email_directory/{emailKey}` -> `user_accounts/{userCode}` or `cluster_members/{uid}` -> `user_accounts/{userCode}`)
-     * into Room so non-Admin/non-Manager registered employees are always recognized on fresh installs.
+     * strictly read-only into Room when the account already exists and is active.
+     * Rejects deleted, inactive, or pending accounts and never creates unregistered accounts.
      */
     suspend fun pullSingleUserAccountFromCloud(
         clusterCode: String,
@@ -1696,12 +1821,8 @@ class CloudErpSyncRepository(
         if (fbUid.isBlank()) return@withContext null
         val cleanCluster = safeId(clusterCode, DEFAULT_CLUSTER)
         val cleanUid = safeId(fbUid, fbUid)
-        val cleanEmail = fbEmail?.trim()?.lowercase().orEmpty()
+        val cleanEmail = fbEmail?.trim()?.lowercase(Locale.ROOT).orEmpty()
         val cRef = clusterRef(cleanCluster)
-
-        runCatching {
-            ensureOwnClusterMemberRegistration(cleanCluster, null, fbUid, cleanEmail)
-        }
 
         var matchedDoc: com.google.firebase.firestore.DocumentSnapshot? = null
         var dirFallbackData: Map<String, Any?>? = null
@@ -1757,21 +1878,18 @@ class CloudErpSyncRepository(
             }
         }
 
-        // 3. Fallback to /linked_accounts (query by linkedUid first, then docId == cleanUid)
+        // 3. Fallback to /linked_accounts (query by linkedUid)
         if (matchedDoc == null) {
             val assignedLinked = runCatching {
                 firestore.collection("linked_accounts")
                     .whereEqualTo("linkedUid", fbUid)
-                    .get()
+                    .get(Source.SERVER)
                     .await()
                     .documents
                     .firstOrNull()
             }.getOrNull()
-            val linkedSnap = assignedLinked ?: runCatching {
-                firestore.collection("linked_accounts").document(cleanUid).get().await()
-            }.getOrNull()
-            if (linkedSnap != null && linkedSnap.exists()) {
-                matchedDoc = linkedSnap
+            if (assignedLinked != null && assignedLinked.exists()) {
+                matchedDoc = assignedLinked
             }
         }
 
@@ -1780,12 +1898,23 @@ class CloudErpSyncRepository(
             val doc = matchedDoc!!
             val userCode = doc.safeString("userCode")?.ifBlank { doc.id } ?: doc.id
             val uname = doc.safeString("username")?.ifBlank { cleanEmail.substringBefore("@") } ?: userCode.lowercase()
-            val email = doc.safeString("phoneOrEmail")?.ifBlank { cleanEmail } ?: cleanEmail
+            val docEmail = doc.safeString("phoneOrEmail")?.trim().orEmpty()
+            val email = docEmail.ifBlank { cleanEmail }
+            val isActive = doc.safeBoolean("active") == true
+            val syncStatus = doc.safeString("syncStatus")?.ifBlank { "APPROVED_BY_MANAGER" } ?: "APPROVED_BY_MANAGER"
+            val isDeleted = doc.getBoolean("deleted") == true ||
+                DeletedAccountsRegistry.isDeleted(userCode, uname, email)
+            if (isDeleted || !isActive || syncStatus == "PENDING_MANAGER_APPROVAL") {
+                return@withContext null
+            }
+            if (cleanEmail.isNotBlank() && docEmail.contains("@") && !docEmail.equals(cleanEmail, ignoreCase = true)) {
+                return@withContext null
+            }
+
             val existing = localUsers.firstOrNull {
                 it.userCode.equals(userCode, ignoreCase = true) ||
-                    it.username.equals(uname, ignoreCase = true) ||
                     (email.isNotBlank() && it.phoneOrEmail.equals(email, ignoreCase = true)) ||
-                    it.remoteServerId == fbUid
+                    it.username.equals(uname, ignoreCase = true)
             }
             val entity = UserAccountEntity(
                 id = existing?.id ?: 0L,
@@ -1793,16 +1922,16 @@ class CloudErpSyncRepository(
                 fullName = doc.safeString("fullName")?.ifBlank { existing?.fullName ?: uname } ?: uname,
                 username = uname,
                 phoneOrEmail = email,
-                pinOrPassword = doc.safeString("pinOrPassword")?.ifBlank { existing?.pinOrPassword ?: "1234" } ?: "1234",
+                pinOrPassword = doc.safeString("pinOrPassword")?.ifBlank { existing?.pinOrPassword ?: "" } ?: "",
                 role = doc.safeString("role")?.ifBlank { existing?.role ?: "موظف" } ?: "موظف",
                 branch = doc.safeString("branch")?.ifBlank { existing?.branch ?: "فرع السودان (SD-001)" } ?: "فرع السودان (SD-001)",
                 permissions = doc.safeString("permissions") ?: existing?.permissions ?: "صلاحية العرض",
-                serverSyncToken = doc.safeString("serverSyncToken")?.ifBlank { "SYNC-$userCode" } ?: "SYNC-$userCode",
-                remoteServerId = fbUid,
-                syncStatus = doc.safeString("syncStatus")?.ifBlank { "APPROVED_BY_MANAGER" } ?: "APPROVED_BY_MANAGER",
-                serverEndpoint = doc.safeString("serverEndpoint") ?: "https://firestore.googleapis.com/v1",
+                serverSyncToken = doc.safeString("serverSyncToken")?.ifBlank { existing?.serverSyncToken ?: "SYNC-$userCode" } ?: "SYNC-$userCode",
+                remoteServerId = existing?.remoteServerId?.takeIf { it.isNotBlank() } ?: fbUid,
+                syncStatus = syncStatus,
+                serverEndpoint = doc.safeString("serverEndpoint") ?: existing?.serverEndpoint ?: "https://firestore.googleapis.com/v1",
                 isCurrentSession = existing?.isCurrentSession ?: false,
-                active = doc.safeBoolean("active") ?: true,
+                active = true,
                 createdAt = doc.safeLong("createdAt") ?: existing?.createdAt ?: System.currentTimeMillis()
             )
             val savedId = if (existing != null) {
@@ -1814,10 +1943,17 @@ class CloudErpSyncRepository(
             return@withContext entity.copy(id = savedId)
         }
 
-        // 4. Synthesize from authoritative email_directory / cluster_members record if active
+        // 4. Hydrate from pre-provisioned authoritative email_directory / cluster_members record ONLY if explicitly active
         val fallback = dirFallbackData
-        if (fallback != null && (fallback["active"] as? Boolean) != false && resolvedCode.isNotBlank()) {
-            val roleKey = fallback["roleKey"]?.toString()?.uppercase().orEmpty()
+        if (fallback != null && (fallback["active"] as? Boolean) == true && resolvedCode.isNotBlank()) {
+            val roleKey = fallback["roleKey"]?.toString()?.uppercase(Locale.ROOT).orEmpty()
+            val dirEmail = fallback["email"]?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            if (roleKey !in VALID_RBAC_ROLE_KEYS ||
+                (cleanEmail.isNotBlank() && dirEmail.contains("@") && dirEmail != cleanEmail) ||
+                DeletedAccountsRegistry.isDeleted(resolvedCode, fallback["username"]?.toString(), cleanEmail)
+            ) {
+                return@withContext null
+            }
             val roleLabel = when (roleKey) {
                 "ADMIN" -> "مدير النظام"
                 "MANAGER" -> "المدير"
@@ -1829,22 +1965,22 @@ class CloudErpSyncRepository(
                 ?: cleanEmail.substringBefore("@").ifBlank { resolvedCode.lowercase() }
             val existing = localUsers.firstOrNull {
                 it.userCode.equals(resolvedCode, ignoreCase = true) ||
-                    it.username.equals(uname, ignoreCase = true) ||
-                    (cleanEmail.isNotBlank() && it.phoneOrEmail.equals(cleanEmail, ignoreCase = true))
+                    (cleanEmail.isNotBlank() && it.phoneOrEmail.equals(cleanEmail, ignoreCase = true)) ||
+                    it.username.equals(uname, ignoreCase = true)
             }
             val entity = UserAccountEntity(
                 id = existing?.id ?: 0L,
                 userCode = resolvedCode,
                 fullName = fallback["fullName"]?.toString()?.ifBlank { existing?.fullName ?: uname } ?: uname,
                 username = uname,
-                phoneOrEmail = cleanEmail,
-                pinOrPassword = existing?.pinOrPassword ?: com.example.util.PasswordSecurityUtil.hashPassword("1234"),
-                role = roleLabel,
-                branch = fallback["branch"]?.toString()?.ifBlank { "فرع السودان (SD-001)" } ?: "فرع السودان (SD-001)",
-                permissions = fallback["permissions"]?.toString() ?: "صلاحية العرض",
+                phoneOrEmail = existing?.phoneOrEmail?.ifBlank { cleanEmail } ?: cleanEmail,
+                pinOrPassword = existing?.pinOrPassword ?: "",
+                role = existing?.role?.ifBlank { roleLabel } ?: roleLabel,
+                branch = fallback["branch"]?.toString()?.ifBlank { existing?.branch ?: "فرع السودان (SD-001)" } ?: "فرع السودان (SD-001)",
+                permissions = fallback["permissions"]?.toString() ?: existing?.permissions ?: "صلاحية العرض",
                 serverSyncToken = existing?.serverSyncToken ?: "SYNC-$resolvedCode",
-                remoteServerId = fbUid,
-                syncStatus = "APPROVED_BY_MANAGER",
+                remoteServerId = existing?.remoteServerId?.takeIf { it.isNotBlank() } ?: fbUid,
+                syncStatus = existing?.syncStatus?.ifBlank { "APPROVED_BY_MANAGER" } ?: "APPROVED_BY_MANAGER",
                 serverEndpoint = "https://firestore.googleapis.com/v1",
                 isCurrentSession = existing?.isCurrentSession ?: false,
                 active = true,
@@ -1873,13 +2009,13 @@ class CloudErpSyncRepository(
             val cleanSecret = com.example.util.PasswordSecurityUtil.normalizeDigitsAndControlChars(passwordOrPin)
             val cleanCluster = safeId(clusterCode, DEFAULT_CLUSTER)
 
-            // Require an active non-anonymous Google Sign-In Firebase session before querying cloud user_accounts
+            // Check active Firebase session to query Firestore user_accounts
             val fbUser = getOrEnsureActiveFirebaseUser()
                 ?: throw CloudAuthRequiredException(
-                    "الحساب ($identity) غير مسجل محلياً على هذا الجهاز بعد — اضغط «ربط الجهاز عبر Google ومتابعة الدخول» مرة واحدة لمزامنة الحسابات."
+                    "تعذر العثور على الحساب ($identity) محلياً، ولم يتم تفعيل جلسة اتصال سحابية على هذا الجهاز بعد. يرجى التحقق من البيانات أو الدخول عبر Google بحسابك المعتمد."
                 )
             if (fbUser.isAnonymous) {
-                throw CloudAuthRequiredException("لا يمكن تسجيل الدخول بجلسة مجهولة. يرجى تسجيل الدخول عبر Google.")
+                throw CloudAuthRequiredException("لا يمكن تسجيل الدخول بجلسة مجهولة.")
             }
 
             fun docMatchesIdentity(doc: com.google.firebase.firestore.DocumentSnapshot): Boolean {
@@ -1982,7 +2118,7 @@ class CloudErpSyncRepository(
             if (matchedDoc == null) {
                 if (!memberAccess.isAuthorized) {
                     throw CloudAuthRequiredException(
-                        message = "الحساب ($identity) غير مسجل محلياً، وحساب Google الحالي (${fbUser.email ?: "المستخدم"}) غير مخول لجلب حسابات الموظفين من السيرفر بعد — اربط الجهاز أولاً بحساب المدير على Google أو اطلب من المدير ربط بريدك الإلكتروني بحسابك.",
+                        message = "عذراً، هذا الحساب غير مسجل أو غير مفعل على السيرفر لهذا الجهاز. يرجى التأكد من البيانات أو التواصل مع الإدارة.",
                         requiresAccountSwitch = true
                     )
                 } else {

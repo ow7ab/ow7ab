@@ -54,6 +54,9 @@ class PmpRepository(
     }
 
     companion object {
+        const val UNAUTHORIZED_GOOGLE_MESSAGE =
+            "عذراً، هذا الحساب غير مسجل في المنظومة. يرجى التواصل مع الإدارة لتفعيل حسابك."
+
         fun hashSecret(secret: String): String {
             val salted = "PMP_SECURE_V2:$secret:PMP_HASH_SALT"
             val digest = MessageDigest.getInstance("SHA-256").digest(salted.toByteArray(Charsets.UTF_8))
@@ -2080,109 +2083,48 @@ class PmpRepository(
         displayName: String?
     ): GoogleSignInBindingResult {
         val cleanEmail = email?.trim()?.lowercase(Locale.ROOT).orEmpty()
-        val cleanName = displayName?.trim()?.ifBlank { null }
-            ?: cleanEmail.substringBefore("@").ifBlank { "مستخدم Google" }
-        val usernameCandidate = cleanEmail.substringBefore("@")
-            .replace(Regex("[^a-z0-9_.]"), "_")
-            .ifBlank { "google_${uid.take(6).lowercase(Locale.ROOT)}" }
+        if (uid.isBlank() || cleanEmail.isBlank()) {
+            return GoogleSignInBindingResult.RejectedUnregistered(UNAUTHORIZED_GOOGLE_MESSAGE)
+        }
 
         val allUsers = dao.getAllUserAccounts().first()
         val isPrimaryManagerEmail = cleanEmail == "oaw7ab@gmail.com" || cleanEmail == "admin@pmp-paints.com"
-        val existing = if (isPrimaryManagerEmail) {
-            allUsers.firstOrNull { it.userCode == "USR-HQ-001" || it.role.contains("مدير النظام") }
-                ?: allUsers.firstOrNull { it.phoneOrEmail.lowercase(Locale.ROOT) == cleanEmail }
-        } else {
-            // Match only by verified Firebase UID or exact verified email (never bare email local-part == username,
-            // which could collide across different domains and hijack an unrelated local account).
-            allUsers.firstOrNull { user ->
-                (uid.isNotBlank() && user.remoteServerId == uid) ||
-                    (cleanEmail.isNotBlank() && user.phoneOrEmail.trim().lowercase(Locale.ROOT) == cleanEmail)
-            }
+
+        // Strictly match by registered email (or matching primary manager account ONLY when its email is empty or matches)
+        val existing = allUsers.firstOrNull { user ->
+            val userEmail = user.phoneOrEmail.trim().lowercase(Locale.ROOT)
+            val exactEmailMatch = userEmail.isNotBlank() && userEmail == cleanEmail
+            val primaryAdminBlankEmailMatch = isPrimaryManagerEmail &&
+                (user.userCode == "USR-HQ-001" || user.userCode == "USR-ADMIN") &&
+                userEmail.isBlank()
+            exactEmailMatch || primaryAdminBlankEmailMatch
         }
 
-        if (existing != null) {
-            // Delete only genuine duplicate pending rows sharing the same verified email or Firebase UID
-            allUsers.filter {
-                it.id != existing.id &&
-                    it.syncStatus == "PENDING_MANAGER_APPROVAL" &&
-                    ((cleanEmail.isNotBlank() && it.phoneOrEmail.trim().equals(cleanEmail, ignoreCase = true)) ||
-                        (uid.isNotBlank() && it.remoteServerId == uid))
-            }.forEach { dup -> dao.deleteUserAccount(dup.id) }
-
-            // Check if the account is still awaiting manager approval or is inactive (unless it is the primary manager email)
-            if (!isPrimaryManagerEmail && (existing.syncStatus == "PENDING_MANAGER_APPROVAL" || !existing.active)) {
-                val updatedPending = existing.copy(
-                    phoneOrEmail = if (cleanEmail.isNotBlank()) cleanEmail else existing.phoneOrEmail,
-                    remoteServerId = uid,
-                    isCurrentSession = false
-                )
-                dao.updateUserAccount(updatedPending)
-                dao.insertAuditLog(
-                    AuditLogEntity(
-                        username = updatedPending.fullName,
-                        action = "GOOGLE_LOGIN_BLOCKED_PENDING",
-                        detail = "محاولة دخول عبر Google (${updatedPending.phoneOrEmail}) بانتظار موافقة حساب المدير وتحديد الصلاحيات"
-                    )
-                )
-                return GoogleSignInBindingResult.PendingApproval(
-                    account = updatedPending,
-                    message = "طلبك مسجل مسبقاً بكود (${updatedPending.userCode}) وبانتظار موافقة حساب المدير وتحديد الصلاحيات."
-                )
-            }
-
-            // Account has been approved by the manager!
-            val updated = existing.copy(
-                phoneOrEmail = if (cleanEmail.isNotBlank()) cleanEmail else existing.phoneOrEmail,
-                remoteServerId = uid,
-                syncStatus = "APPROVED_BY_MANAGER",
-                isCurrentSession = true,
-                active = true
-            )
-            dao.updateUserAccount(updated)
-            dao.setActiveSessionUser(existing.id)
-            dao.insertAuditLog(
-                AuditLogEntity(
-                    username = updated.fullName,
-                    action = "GOOGLE_AUTH_LOGIN",
-                    detail = "دخول معتمد عبر Google (${updated.phoneOrEmail}) بالصلاحيات المحددة من المدير: [${updated.permissions}]"
-                )
-            )
-            return GoogleSignInBindingResult.Approved(updated)
+        // Strict whitelist: reject unregistered, deleted, inactive, or pending accounts with ZERO DB mutations
+        if (existing == null ||
+            DeletedAccountsRegistry.isDeleted(existing.userCode, existing.username, cleanEmail) ||
+            !existing.active ||
+            existing.syncStatus == "PENDING_MANAGER_APPROVAL"
+        ) {
+            return GoogleSignInBindingResult.RejectedUnregistered(UNAUTHORIZED_GOOGLE_MESSAGE)
         }
 
-        // New Google account: Do NOT allow access until Manager approves creation and sets permissions!
-        val suffix = (System.currentTimeMillis() % 9000 + 1000).toString()
-        val userCode = "USR-GGL-$suffix"
-        val syncToken = "SYNC-FB-${uid.take(8).uppercase(Locale.ROOT)}"
-        val pendingAccount = UserAccountEntity(
-            userCode = userCode,
-            fullName = cleanName,
-            username = usernameCandidate,
-            phoneOrEmail = cleanEmail.ifBlank { "$usernameCandidate@gmail.com" },
-            pinOrPassword = com.example.util.PasswordSecurityUtil.hashPassword("1234"),
-            role = "حساب Google (بانتظار موافقة المدير)",
-            branch = "فرع السودان (SD-001)",
-            permissions = "",
-            serverSyncToken = syncToken,
-            remoteServerId = uid,
-            syncStatus = "PENDING_MANAGER_APPROVAL",
-            serverEndpoint = "https://firestore.googleapis.com/v1/projects/pmp-paints-cloud",
-            isCurrentSession = false,
-            active = false
-        )
-        val newId = dao.insertUserAccount(pendingAccount)
-        val savedPending = pendingAccount.copy(id = newId)
-        dao.insertAuditLog(
-            AuditLogEntity(
-                username = cleanName,
-                action = "GOOGLE_AUTH_PENDING_REQUEST",
-                detail = "طلب إنشاء حساب جديد عبر Google ($cleanEmail) | الكود: $userCode | بانتظار موافقة المدير وتحديد الصلاحيات"
-            )
-        )
-        return GoogleSignInBindingResult.PendingApproval(
-            account = savedPending,
-            message = "تم تسجيل طلب إنشاء حسابك عبر Google ($cleanName • $userCode). لا يُسمح بالدخول حتى يوافق حساب المدير ويحدد الصلاحيات المخصصة لك."
-        )
+        // Prevent hijacking an existing account already bound to a different Firebase UID
+        val existingRemoteUid = existing.remoteServerId.trim()
+        val isBoundToDifferentFirebaseUid = existingRemoteUid.length >= 20 &&
+            !existingRemoteUid.startsWith("CLOUD-") &&
+            !existingRemoteUid.startsWith("SRV-") &&
+            !existingRemoteUid.startsWith("USR-") &&
+            !existingRemoteUid.startsWith("SYNC-") &&
+            !existingRemoteUid.startsWith("REQ-") &&
+            existingRemoteUid != uid
+        if (isBoundToDifferentFirebaseUid && !existing.phoneOrEmail.trim().equals(cleanEmail, ignoreCase = true)) {
+            return GoogleSignInBindingResult.RejectedUnregistered(UNAUTHORIZED_GOOGLE_MESSAGE)
+        }
+
+        // Strictly read-only load of registered user's role/permissions/profile (no role/permission/email overwrite)
+        dao.setActiveSessionUser(existing.id)
+        return GoogleSignInBindingResult.Approved(existing.copy(isCurrentSession = true))
     }
 
     suspend fun deleteUserAccountPermanently(
@@ -3305,6 +3247,7 @@ class PmpRepository(
 
 sealed class GoogleSignInBindingResult {
     data class Approved(val account: UserAccountEntity) : GoogleSignInBindingResult()
+    data class RejectedUnregistered(val message: String) : GoogleSignInBindingResult()
     data class PendingApproval(
         val account: UserAccountEntity,
         val message: String
