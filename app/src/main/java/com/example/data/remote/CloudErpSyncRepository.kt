@@ -5575,11 +5575,11 @@ class CloudErpSyncRepository(
             val roleKey = memberAccess.roleKey
             val cRef = clusterRef(cleanCluster)
             val src = com.google.firebase.firestore.Source.SERVER
-            val (invCount, movCount, prodCount, custCount, userCount) = coroutineScope {
-                val invDef = async { fetchCollectionCountBranchAware(cRef, "invoices", src, memberAccess) }
-                val movDef = async { fetchCollectionCountBranchAware(cRef, "movements", src, memberAccess) }
-                val prodDef = async { fetchCollectionCountBranchAware(cRef, "products", src, memberAccess) }
-                val custDef = async { fetchCollectionCountBranchAware(cRef, "customers", src, memberAccess) }
+            val countsList = coroutineScope {
+                val invDef = async { runCatching { fetchCollectionCountBranchAware(cRef, "invoices", src, memberAccess) } }
+                val movDef = async { runCatching { fetchCollectionCountBranchAware(cRef, "movements", src, memberAccess) } }
+                val prodDef = async { runCatching { fetchCollectionCountBranchAware(cRef, "products", src, memberAccess) } }
+                val custDef = async { runCatching { fetchCollectionCountBranchAware(cRef, "customers", src, memberAccess) } }
                 val userDef = async {
                     if (roleKey == "ADMIN" || roleKey == "MANAGER") {
                         runCatching { cRef.collection("user_accounts").get(src).await().size() }.getOrDefault(0)
@@ -5587,8 +5587,23 @@ class CloudErpSyncRepository(
                         1
                     }
                 }
-                listOf(invDef, movDef, prodDef, custDef, userDef).awaitAll()
+                val colNames = listOf("invoices", "movements", "products", "customers")
+                val awaited = listOf(invDef, movDef, prodDef, custDef).awaitAll()
+                val firstFailure = awaited.mapNotNull { it.exceptionOrNull() }.firstOrNull()
+                if (firstFailure != null) {
+                    val failedCols = colNames.zip(awaited)
+                        .filter { (_, r) -> r.isFailure }
+                        .joinToString(", ") { (name, _) -> name }
+                    Log.w(TAG, "Server health check failed on collections [$failedCols]: ${firstFailure.message}")
+                    throw firstFailure
+                }
+                awaited.map { it.getOrDefault(0) } + userDef.await()
             }
+            val invCount = countsList[0]
+            val movCount = countsList[1]
+            val prodCount = countsList[2]
+            val custCount = countsList[3]
+            val userCount = countsList[4]
             val latency = System.currentTimeMillis() - start
 
             ServerHealthReport(
@@ -6553,14 +6568,16 @@ class CloudErpSyncRepository(
             } else {
                 collectionRef
             }
-            val reg = query.addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
+            var createdReg: com.google.firebase.firestore.ListenerRegistration? = null
+            createdReg = query.addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
                 if (error != null) {
                     if (!branchScoped &&
                         error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED &&
                         !memberAccess.isGlobalBranch &&
                         memberAccess.branch.isNotBlank()
                     ) {
-                        currentReg?.let { old ->
+                        val toRemove = createdReg ?: currentReg
+                        toRemove?.let { old ->
                             activeListeners.remove(old)
                             runCatching { old.remove() }
                         }
@@ -6574,8 +6591,8 @@ class CloudErpSyncRepository(
                     onData(snapshot)
                 }
             }
-            currentReg = reg
-            activeListeners.add(reg)
+            currentReg = createdReg
+            activeListeners.add(createdReg)
         }
         val initialBranchScoped = preferBranchFilterFirst &&
             !memberAccess.isGlobalBranch &&

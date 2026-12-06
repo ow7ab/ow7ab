@@ -4039,8 +4039,9 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setServerClusterCode(code: String) {
         val clean = code.trim().ifBlank { CloudErpSyncRepository.DEFAULT_CLUSTER }
+        val changed = serverClusterCode.value != clean
         serverClusterCode.value = clean
-        checkServerHealthThrottled(force = true)
+        checkServerHealthThrottled(minIntervalMs = 0L, force = changed)
     }
 
     fun checkServerHealthThrottled(minIntervalMs: Long = 5_000L, force: Boolean = false) {
@@ -4049,11 +4050,11 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
             if (!force && (serverHealthJob?.isActive == true || (now - lastHealthCheckAtMs) < minIntervalMs)) {
                 return
             }
-            if (force && serverHealthJob?.isActive == true && (now - lastHealthCheckAtMs) < 1_000L) {
+            if (force && (now - lastHealthCheckAtMs) < 1_500L) {
                 return
             }
-            if (force) {
-                serverHealthJob?.cancel()
+            if (force && serverHealthJob?.isActive == true) {
+                return
             }
             lastHealthCheckAtMs = now
             serverHealthJob = viewModelScope.launch(Dispatchers.IO) {
@@ -4118,8 +4119,19 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                 activeUserId = activeSessionUserId.value,
                 isManagerHint = currentUser.value.isSystemManager()
             )
-            val health = cloudErpSyncRepo.checkServerHealth(serverClusterCode.value)
-            _serverHealthReport.value = health
+            val now = System.currentTimeMillis()
+            val shouldRunHealth = synchronized(healthCheckLock) {
+                if ((now - lastHealthCheckAtMs) < 1_500L && _serverHealthReport.value != null) {
+                    false
+                } else {
+                    lastHealthCheckAtMs = now
+                    true
+                }
+            }
+            if (shouldRunHealth) {
+                val health = cloudErpSyncRepo.checkServerHealth(serverClusterCode.value)
+                _serverHealthReport.value = health
+            }
             _isSyncing.value = false
             _cloudSyncState.value = report.summaryMessage
             postMessage(report.summaryMessage, isError = !report.overallOk)

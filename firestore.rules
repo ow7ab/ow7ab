@@ -233,6 +233,12 @@ service cloud.firestore {
         ];
     }
 
+    function isGlobalBranchMember(m) {
+      return m.roleKey == 'ADMIN' ||
+        !('branch' in m) ||
+        isGlobalBranchValue(m.branch);
+    }
+
     function canMemberAccessBranch(m, branchVal) {
       return isMemberAdmin(m) ||
         !('branch' in m) ||
@@ -251,9 +257,10 @@ service cloud.firestore {
     function canReadBranchDoc(clusterCode) {
       let m = resolveMember(clusterCode);
       return isActiveMember(m) && (
-        m.roleKey == 'ADMIN' ||
+        isGlobalBranchMember(m) ||
         !('branch' in resource.data) ||
-        canMemberAccessBranch(m, resource.data.branch)
+        resource.data.branch == m.branch ||
+        isGlobalBranchValue(resource.data.branch)
       );
     }
 
@@ -280,8 +287,10 @@ service cloud.firestore {
     }
 
     function isPrivilegedArabicOrEnRole(roleStr) {
-      return roleStr is string &&
-        roleStr.matches('[\\s\\S]*(مدير النظام|المدير العام|Super\\s*Admin|SUPER_ADMIN|ADMIN|Admin|Manager|MANAGER|المدير|مشرف)[\\s\\S]*');
+      return roleStr is string && (
+        roleStr.lower().matches('[\\s\\S]*(super[\\s_]*admin|admin|manager)[\\s\\S]*') ||
+        roleStr.matches('[\\s\\S]*(مدير النظام|المدير العام|المدير|مشرف)[\\s\\S]*')
+      );
     }
 
     function hasForbiddenAdminPermissions(d) {
@@ -946,9 +955,11 @@ service cloud.firestore {
     // Single-lookup Collection-level Role Authorization Matrices (shared by generic & subcollection rules)
     function canReadErpCollectionForMember(m, col) {
       return isActiveMember(m) && (
-        m.roleKey == 'ADMIN' ||
+        isGlobalBranchMember(m) ||
         (col in ['system_config', 'system_metadata', 'config']) ||
-        (!('branch' in resource.data) || canMemberAccessBranch(m, resource.data.branch))
+        !('branch' in resource.data) ||
+        resource.data.branch == m.branch ||
+        isGlobalBranchValue(resource.data.branch)
       );
     }
 
@@ -1105,7 +1116,8 @@ service cloud.firestore {
         ('uid' in d) && d.uid == request.auth.uid && (
           (d.roleKey == 'ADMIN' && d.active == true && (
             isBootstrapAdminEmail() ||
-            (hasTokenRoleClaimTrusted(clusterCode) && request.auth.token.roleKey == 'ADMIN')
+            (hasTokenRoleClaimTrusted(clusterCode) && request.auth.token.roleKey == 'ADMIN') ||
+            (exists(ownerLockPath(clusterCode)) && isOwnerLockHolder(clusterCode))
           )) ||
           canSelfClaimFromEmailDirectory(clusterCode)
         );
