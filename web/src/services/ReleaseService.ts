@@ -111,7 +111,7 @@ export function cleanUserFacingReleaseNotes(
 export const DEFAULT_DESKTOP_RELEASE: StableDesktopRelease = {
   versionName: `v${APP_VERSION_CONTRACT.WINDOWS_VERSION_NAME}`,
   tagName: `desktop-v${APP_VERSION_CONTRACT.WINDOWS_VERSION_NAME}`,
-  publishedAt: '2026-11-15T20:00:00Z',
+  publishedAt: '2026-12-06T00:00:00Z',
   setupUrl: APP_VERSION_CONTRACT.GITHUB_LATEST_WINDOWS_URL,
   setupFileName: APP_VERSION_CONTRACT.WINDOWS_INSTALLER_FILENAME,
   setupSizeMb: 0,
@@ -125,7 +125,7 @@ export const DEFAULT_STABLE_RELEASE: StableApkRelease = {
   versionCode: APP_VERSION_CONTRACT.CURRENT_VERSION_CODE,
   versionName: `v${APP_VERSION_CONTRACT.CURRENT_VERSION_NAME}`,
   buildId: `PMP-v${APP_VERSION_CONTRACT.CURRENT_VERSION_NAME}-b${APP_VERSION_CONTRACT.CURRENT_VERSION_CODE}`,
-  publishedAt: '2026-11-15T20:00:00Z',
+  publishedAt: '2026-12-06T00:00:00Z',
   fileSizeBytes: 32663762,
   fileSizeMb: 31.15,
   apkSha256: '5445d7d226aeb1480f6b75499254cb2019d8d46daa2f2cea79bd80ee1de2e57c',

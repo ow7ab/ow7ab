@@ -63,7 +63,7 @@ function startLoopbackRendererServer({ rendererDistDir, preferredPort = 47821, s
               endpoint: 'https://firestore.googleapis.com/v1',
               nodeId: 'SYNC-NODE-DESKTOP-LOOPBACK',
               deviceLabel: `Desktop (${process.platform} ${process.arch})`,
-              appVersion: '21.0.0',
+              appVersion: '0.0.1',
               lastHeartbeatAt: Date.now(),
               status: 'ONLINE'
             };

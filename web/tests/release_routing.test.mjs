@@ -155,7 +155,7 @@ test('ReleaseService: getDownloadMirrors provides deduplicated GitHub CDN and ER
 
   const versionedMirrors = ReleaseService.getDownloadMirrors({
     ...ReleaseService.DEFAULT_STABLE_RELEASE,
-    downloadUrl: 'https://github.com/ow7ab/ow7ab/releases/download/v21.0/pmp-paints-latest.apk'
+    downloadUrl: 'https://github.com/ow7ab/ow7ab/releases/download/v0.0.1/pmp-paints-latest.apk'
   });
   assert.equal(versionedMirrors.length, 3);
   assert.ok(versionedMirrors.some((m) => m.id === 'github-versioned'));

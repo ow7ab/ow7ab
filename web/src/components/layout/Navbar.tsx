@@ -244,12 +244,13 @@ export const Navbar: React.FC<NavbarProps> = ({
               <button
                 onClick={() => signOut()}
                 style={{
-                  background: 'transparent',
-                  border: '1px solid var(--border-subtle)',
+                  background: 'var(--pmp-red-soft)',
+                  border: '1px solid rgba(220, 38, 38, 0.35)',
                   borderRadius: '8px',
                   padding: '6px 10px',
-                  fontSize: '11px',
-                  color: 'var(--text-muted)',
+                  fontSize: '11.5px',
+                  fontWeight: 700,
+                  color: 'var(--pmp-red-light)',
                   cursor: 'pointer'
                 }}
               >

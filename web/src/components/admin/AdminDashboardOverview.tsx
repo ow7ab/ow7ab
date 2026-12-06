@@ -188,7 +188,7 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({ 
             >
               {language === 'ar' ? 'التشغيل والمكافآت' : 'Operations & Rewards'}
             </GlassButton>
-            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-bold">
+            <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-600/12 border border-emerald-600/35 text-emerald-800 dark:text-emerald-300 text-xs font-bold">
               <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
               <span>{language === 'ar' ? 'مزامنة سحابية حية' : 'Live Cloud Sync'}</span>
             </div>
@@ -260,7 +260,7 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({ 
         >
           <span className="text-[11px] text-theme-muted block">حركات الخزن</span>
           <span className="text-lg font-black text-theme-primary">{movements.length}</span>
-          <span className="text-[10px] text-emerald-400 block">{distinctCashboxes.length} خزنة نشطة</span>
+          <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 block">{distinctCashboxes.length} خزنة نشطة</span>
         </button>
 
         <button
@@ -388,7 +388,7 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({ 
                           <td className="py-2.5 px-2 font-bold text-theme-primary whitespace-nowrap">
                             {netTotal.toLocaleString()} {inv.currency}
                           </td>
-                          <td className="py-2.5 px-2 font-mono text-amber-400 whitespace-nowrap">
+                          <td className="py-2.5 px-2 font-mono font-bold text-amber-800 dark:text-amber-400 whitespace-nowrap">
                             {fin.remainingAmount > 0 ? fin.remainingAmount.toLocaleString() : '0'} {inv.currency}
                           </td>
                           <td className="py-2.5 px-2">
@@ -450,8 +450,8 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({ 
 
           {/* Finished Products Low Stock */}
           {lowStockProducts.length > 0 && (
-            <GlassCard className="p-5 border-red-500/30 bg-red-500/5">
-              <h4 className="text-sm font-bold text-red-400 mb-3 flex items-center gap-2">
+            <GlassCard className="p-5 border-red-600/35 bg-red-600/8">
+              <h4 className="text-sm font-bold text-red-700 dark:text-red-400 mb-3 flex items-center gap-2">
                 <Package className="w-4 h-4 shrink-0" />
                 <span>تنبيهات نقص المنتج التام</span>
               </h4>
@@ -462,7 +462,7 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({ 
                     className="p-2.5 rounded-lg bg-theme-surface border border-theme flex justify-between items-center gap-2"
                   >
                     <span className="font-bold text-theme-primary truncate">{p.name}</span>
-                    <span className="font-mono font-bold text-red-400 shrink-0">
+                    <span className="font-mono font-bold text-red-700 dark:text-red-400 shrink-0">
                       {p.liveStock} / {p.minimumStock}
                     </span>
                   </div>

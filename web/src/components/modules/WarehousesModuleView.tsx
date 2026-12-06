@@ -155,14 +155,29 @@ export const WarehousesModuleView: React.FC = () => {
     [warehouses]
   );
 
+  const normalizeWeightLabel = (raw: unknown): string => {
+    const clean = String(raw ?? '').trim();
+    if (!clean) return '';
+    const digits = clean.replace(/[^\d.]/g, '');
+    if (digits === '250') return '250 جم';
+    if (digits === '900') return '900 جم';
+    if (digits === '4000' || (clean.includes('كجم') && digits === '4')) return '4000 جم';
+    if (digits === '18' || digits === '18000') return '18 كجم';
+    return clean;
+  };
+
   const availableWeights = useMemo(() => {
-    const set = new Set<string>(['250 جم', '900 جم', '4000 جم']);
+    const map = new Map<string, string>();
+    for (const def of ['250 جم', '900 جم', '4000 جم']) {
+      map.set(def, def);
+    }
     products.forEach((p) => {
-      if (p.packageWeight && String(p.packageWeight).trim()) {
-        set.add(String(p.packageWeight).trim());
+      const normalized = normalizeWeightLabel(p.packageWeight);
+      if (normalized && !map.has(normalized)) {
+        map.set(normalized, normalized);
       }
     });
-    return Array.from(set);
+    return Array.from(map.values());
   }, [products]);
 
   const canCreate = canPerformAction(GRANULAR_ACTIONS.CREATE);
@@ -583,7 +598,8 @@ export const WarehousesModuleView: React.FC = () => {
 
   const filteredProducts = computedProducts.filter(
     (p) =>
-      (selectedWeightFilter === 'ALL' || p.packageWeight === selectedWeightFilter) &&
+      (selectedWeightFilter === 'ALL' ||
+        normalizeWeightLabel(p.packageWeight) === normalizeWeightLabel(selectedWeightFilter)) &&
       (!searchTerm ||
         p.name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
         p.paintColor?.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -650,7 +666,7 @@ export const WarehousesModuleView: React.FC = () => {
       {/* Header */}
       <GlassCard className="p-5 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
         <div className="flex items-center gap-3">
-          <div className="w-12 h-12 rounded-2xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
+          <div className="w-12 h-12 rounded-2xl bg-cyan-600/12 border border-cyan-600/35 flex items-center justify-center text-cyan-800 dark:text-cyan-400">
             <Package className="w-6 h-6" />
           </div>
           <div>
@@ -661,8 +677,8 @@ export const WarehousesModuleView: React.FC = () => {
             </h2>
             <p className="text-xs text-theme-secondary">
               إجمالي المخزون المتاح ({selectedWhTitle}):{' '}
-              <span className="font-mono font-bold text-cyan-400">{totalCartons.toLocaleString()}</span> كرتونة | تنبيهات النواقص:{' '}
-              <span className="font-mono font-bold text-amber-400">{lowStockItems.length}</span>
+              <span className="font-mono font-bold text-cyan-800 dark:text-cyan-400">{totalCartons.toLocaleString()}</span> كرتونة | تنبيهات النواقص:{' '}
+              <span className="font-mono font-bold text-amber-800 dark:text-amber-400">{lowStockItems.length}</span>
             </p>
           </div>
         </div>
@@ -680,7 +696,7 @@ export const WarehousesModuleView: React.FC = () => {
               className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all ${
                 subTab === t.id
                   ? 'bg-red-600 text-white shadow-lg shadow-red-600/25'
-                  : 'bg-theme-surface text-theme-secondary hover:text-theme-primary border border-theme'
+                  : 'bg-theme-surface text-theme-primary hover:border-red-600/40 border border-theme'
               }`}
             >
               {t.icon}
@@ -694,8 +710,8 @@ export const WarehousesModuleView: React.FC = () => {
         <div
           className={`p-3.5 rounded-xl border text-xs font-bold ${
             notice.type === 'ok'
-              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-              : 'bg-red-500/10 border-red-500/30 text-red-300'
+              ? 'bg-emerald-600/12 border-emerald-600/35 text-emerald-900 dark:text-emerald-300'
+              : 'bg-red-600/12 border-red-600/35 text-red-800 dark:text-red-300'
           }`}
         >
           {notice.text}
@@ -705,11 +721,11 @@ export const WarehousesModuleView: React.FC = () => {
       {/* SUB-TAB 1: BALANCES (Matches Android InventoryScreen.kt 1:1) */}
       {subTab === 'BALANCES' && (
         <div className="space-y-5">
-          {/* Warehouse Selector Bar (matching Android InventoryScreen.kt lines 210-238) */}
+          {/* Warehouse Selector Bar */}
           <GlassCard className="p-4 space-y-3">
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
               <div className="flex items-center gap-2 text-xs font-bold text-theme-primary">
-                <Filter className="w-4 h-4 text-cyan-400" />
+                <Filter className="w-4 h-4 text-cyan-700 dark:text-cyan-400" />
                 <span>تصفية الأرصدة حسب المخزن (مطابق لتطبيق الأندرويد):</span>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -718,7 +734,7 @@ export const WarehousesModuleView: React.FC = () => {
                     <GlassButton
                       size="sm"
                       variant="secondary"
-                      icon={<RotateCcw className="w-3.5 h-3.5 text-amber-400" />}
+                      icon={<RotateCcw className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />}
                       onClick={() => handleResetWarehouseStock(selectedWhObj)}
                     >
                       تصفير المخزن
@@ -726,7 +742,7 @@ export const WarehousesModuleView: React.FC = () => {
                     <GlassButton
                       size="sm"
                       variant="secondary"
-                      icon={<Trash2 className="w-3.5 h-3.5 text-red-400" />}
+                      icon={<Trash2 className="w-3.5 h-3.5 text-red-700 dark:text-red-400" />}
                       onClick={() => handleDeleteWarehouse(selectedWhObj)}
                     >
                       حذف المخزن
@@ -758,8 +774,8 @@ export const WarehousesModuleView: React.FC = () => {
                 onClick={() => setSelectedWarehouseFilter(0)}
                 className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all border ${
                   selectedWarehouseFilter === 0
-                    ? 'bg-cyan-500/20 border-cyan-500 text-cyan-300 shadow-sm'
-                    : 'bg-theme-base border-theme text-theme-secondary hover:text-theme-primary'
+                    ? 'bg-cyan-700 text-white border-cyan-700 shadow-sm dark:bg-cyan-500/20 dark:border-cyan-400 dark:text-cyan-200'
+                    : 'bg-theme-base border-theme text-theme-primary hover:border-cyan-600/50'
                 }`}
               >
                 <WarehouseIcon className="w-3.5 h-3.5" />
@@ -775,12 +791,18 @@ export const WarehousesModuleView: React.FC = () => {
                     onClick={() => setSelectedWarehouseFilter(Number(ws.warehouse.id))}
                     className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all border ${
                       isSelected
-                        ? 'bg-cyan-500/20 border-cyan-500 text-cyan-300 shadow-sm'
-                        : 'bg-theme-base border-theme text-theme-secondary hover:text-theme-primary'
+                        ? 'bg-cyan-700 text-white border-cyan-700 shadow-sm dark:bg-cyan-500/20 dark:border-cyan-400 dark:text-cyan-200'
+                        : 'bg-theme-base border-theme text-theme-primary hover:border-cyan-600/50'
                     }`}
                   >
                     <span>{ws.warehouse.name}</span>
-                    <span className="px-1.5 py-0.5 rounded-md bg-black/30 font-mono text-[11px] text-cyan-400">
+                    <span
+                      className={`px-2 py-0.5 rounded-md font-mono text-[11px] font-bold ${
+                        isSelected
+                          ? 'bg-white/20 text-white dark:bg-black/40 dark:text-cyan-200'
+                          : 'bg-cyan-600/12 text-cyan-800 dark:bg-black/40 dark:text-cyan-300'
+                      }`}
+                    >
                       {ws.netCartons.toLocaleString()} كرتونة
                     </span>
                   </button>
@@ -790,8 +812,8 @@ export const WarehousesModuleView: React.FC = () => {
           </GlassCard>
 
           {orphanStockMoves.length > 0 && (
-            <GlassCard className="p-3.5 border border-amber-500/40 bg-amber-500/10 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 text-xs">
-              <div className="flex items-center gap-2 text-amber-300">
+            <GlassCard className="p-3.5 border border-amber-600/40 bg-amber-500/12 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 text-xs">
+              <div className="flex items-center gap-2 text-amber-900 dark:text-amber-300 font-semibold">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
                 <span>
                   تم رصد <strong>{orphanStockMoves.length}</strong> حركة مخزنية يتيمة مرتبطة بأصناف أو مستودعات محذوفة (تم استبعادها تلقائياً لضمان دقة الأرصدة الفعلية).
@@ -802,7 +824,7 @@ export const WarehousesModuleView: React.FC = () => {
                   type="button"
                   size="sm"
                   variant="secondary"
-                  icon={<Trash2 className="w-3.5 h-3.5 text-red-400" />}
+                  icon={<Trash2 className="w-3.5 h-3.5 text-red-700 dark:text-red-400" />}
                   onClick={handlePurgeOrphanStockMoves}
                 >
                   تنظيف الحركات اليتيمة من السحابة
@@ -813,27 +835,27 @@ export const WarehousesModuleView: React.FC = () => {
 
           {/* Summary KPI Row */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <GlassCard className="p-4 border-r-4 border-r-cyan-500">
-              <p className="text-xs text-theme-muted">الرصيد الصافي المتاح ({selectedWhTitle})</p>
-              <p className="text-xl font-black text-cyan-400 font-mono mt-1">
+            <GlassCard className="p-4 border-r-4 border-r-cyan-600">
+              <p className="text-xs text-theme-muted font-semibold">الرصيد الصافي المتاح ({selectedWhTitle})</p>
+              <p className="text-xl font-black text-cyan-800 dark:text-cyan-400 font-mono mt-1">
                 {totalCartons.toLocaleString()} كرتونة
               </p>
             </GlassCard>
-            <GlassCard className="p-4 border-r-4 border-r-emerald-500">
-              <p className="text-xs text-theme-muted">إجمالي حركات الوارد (+)</p>
-              <p className="text-xl font-black text-emerald-400 font-mono mt-1">
+            <GlassCard className="p-4 border-r-4 border-r-emerald-600">
+              <p className="text-xs text-theme-muted font-semibold">إجمالي حركات الوارد (+)</p>
+              <p className="text-xl font-black text-emerald-700 dark:text-emerald-400 font-mono mt-1">
                 +{totalInMoves.toLocaleString()} كرتونة
               </p>
             </GlassCard>
-            <GlassCard className="p-4 border-r-4 border-r-amber-500">
-              <p className="text-xs text-theme-muted">إجمالي حركات المنصرف والمبيعات (-)</p>
-              <p className="text-xl font-black text-amber-400 font-mono mt-1">
+            <GlassCard className="p-4 border-r-4 border-r-amber-600">
+              <p className="text-xs text-theme-muted font-semibold">إجمالي حركات المنصرف والمبيعات (-)</p>
+              <p className="text-xl font-black text-amber-800 dark:text-amber-400 font-mono mt-1">
                 -{totalOutMoves.toLocaleString()} كرتونة
               </p>
             </GlassCard>
-            <GlassCard className="p-4 border-r-4 border-r-red-500">
-              <p className="text-xs text-theme-muted">أصناف دون حد الطلب</p>
-              <p className="text-xl font-black text-red-400 font-mono mt-1">
+            <GlassCard className="p-4 border-r-4 border-r-red-600">
+              <p className="text-xs text-theme-muted font-semibold">أصناف دون حد الطلب</p>
+              <p className="text-xl font-black text-red-700 dark:text-red-400 font-mono mt-1">
                 {lowStockItems.length} صنف
               </p>
             </GlassCard>
@@ -856,8 +878,8 @@ export const WarehousesModuleView: React.FC = () => {
                   onClick={() => setSelectedWeightFilter('ALL')}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-all ${
                     selectedWeightFilter === 'ALL'
-                      ? 'bg-red-600 text-white border-red-600'
-                      : 'bg-theme-base border-theme text-theme-secondary'
+                      ? 'bg-red-600 text-white border-red-600 shadow-sm'
+                      : 'bg-theme-base border-theme text-theme-primary hover:border-red-600/40'
                   }`}
                 >
                   كل الأوزان
@@ -869,8 +891,8 @@ export const WarehousesModuleView: React.FC = () => {
                     onClick={() => setSelectedWeightFilter(w)}
                     className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-all ${
                       selectedWeightFilter === w
-                        ? 'bg-red-600 text-white border-red-600'
-                        : 'bg-theme-base border-theme text-theme-secondary'
+                        ? 'bg-red-600 text-white border-red-600 shadow-sm'
+                        : 'bg-theme-base border-theme text-theme-primary hover:border-red-600/40'
                     }`}
                   >
                     {w}
@@ -882,7 +904,7 @@ export const WarehousesModuleView: React.FC = () => {
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-right">
                 <thead>
-                  <tr className="border-b border-theme text-theme-muted">
+                  <tr className="border-b border-theme text-theme-muted font-extrabold">
                     <th className="py-2.5 px-3">اللون</th>
                     <th className="py-2.5 px-3">الوزن / العبوة</th>
                     <th className="py-2.5 px-3">إجمالي الوارد (+)</th>
@@ -891,14 +913,14 @@ export const WarehousesModuleView: React.FC = () => {
                     <th className="py-2.5 px-3">تحديث سريع</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/5">
+                <tbody className="divide-y divide-theme">
                   {colorWeightRows.map((row, idx) => (
-                    <tr key={`${row.colorName}-${idx}`} className="hover:bg-white/[0.02]">
+                    <tr key={`${row.colorName}-${idx}`} className="hover:bg-black/[0.025] dark:hover:bg-white/[0.03] transition-colors">
                       <td className="py-2.5 px-3 font-bold text-theme-primary">{row.colorName}</td>
-                      <td className="py-2.5 px-3 text-theme-secondary">{row.weightLabel}</td>
-                      <td className="py-2.5 px-3 font-mono text-emerald-400">+{row.inQty.toLocaleString()}</td>
-                      <td className="py-2.5 px-3 font-mono text-amber-400">-{row.outQty.toLocaleString()}</td>
-                      <td className="py-2.5 px-3 font-mono font-black text-cyan-400 text-sm">
+                      <td className="py-2.5 px-3 text-theme-secondary font-semibold">{row.weightLabel}</td>
+                      <td className="py-2.5 px-3 font-mono font-bold text-emerald-700 dark:text-emerald-400">+{row.inQty.toLocaleString()}</td>
+                      <td className="py-2.5 px-3 font-mono font-bold text-amber-800 dark:text-amber-400">-{row.outQty.toLocaleString()}</td>
+                      <td className="py-2.5 px-3 font-mono font-black text-cyan-800 dark:text-cyan-400 text-sm">
                         {row.netCount.toLocaleString()} كرتونة
                       </td>
                       <td className="py-2.5 px-3">
@@ -907,7 +929,7 @@ export const WarehousesModuleView: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => openQuickAdjustModal(row.primaryProduct!, 'SET')}
-                              className="px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-[11px] font-bold flex items-center gap-1"
+                              className="px-2.5 py-1 rounded-lg bg-cyan-600/12 hover:bg-cyan-600/20 text-cyan-800 dark:text-cyan-300 border border-cyan-600/35 text-[11px] font-bold flex items-center gap-1"
                             >
                               <Edit3 className="w-3 h-3" />
                               <span>تعديل الرصيد</span>
@@ -915,14 +937,14 @@ export const WarehousesModuleView: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => openQuickAdjustModal(row.primaryProduct!, 'IN')}
-                              className="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold"
+                              className="px-2.5 py-1 rounded-lg bg-emerald-600/12 hover:bg-emerald-600/20 text-emerald-800 dark:text-emerald-300 border border-emerald-600/35 text-[11px] font-bold"
                             >
                               + وارد
                             </button>
                             <button
                               type="button"
                               onClick={() => openQuickAdjustModal(row.primaryProduct!, 'OUT')}
-                              className="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[11px] font-bold"
+                              className="px-2.5 py-1 rounded-lg bg-amber-600/12 hover:bg-amber-600/20 text-amber-900 dark:text-amber-300 border border-amber-600/35 text-[11px] font-bold"
                             >
                               - صرف
                             </button>
@@ -978,29 +1000,29 @@ export const WarehousesModuleView: React.FC = () => {
                     <th className="py-3 px-3">إجراء</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/5">
+                <tbody className="divide-y divide-theme">
                   {filteredProducts.map((p) => {
                     const stock = Number(p.currentStock || 0);
                     const min = Number(p.minLevel || 10);
                     const isLow = stock <= min;
                     const mv = productMoveBreakdown.get(Number(p.id)) || { inQty: 0, outQty: 0 };
                     return (
-                      <tr key={p.id} className="hover:bg-white/[0.02]">
+                      <tr key={p.id} className="hover:bg-black/[0.025] dark:hover:bg-white/[0.03] transition-colors">
                         <td className="py-3 px-3 font-mono text-theme-muted">{p.sku || `PRD-${p.id}`}</td>
                         <td className="py-3 px-3 font-bold text-theme-primary">{p.name}</td>
                         <td className="py-3 px-3 text-theme-secondary">
                           {p.paintColor || '-'} • {p.packageWeight || '-'}
                         </td>
-                        <td className="py-3 px-3 font-mono text-emerald-400">+{mv.inQty.toLocaleString()}</td>
-                        <td className="py-3 px-3 font-mono text-amber-400">-{mv.outQty.toLocaleString()}</td>
-                        <td className="py-3 px-3 font-mono font-black text-cyan-400">
+                        <td className="py-3 px-3 font-mono font-semibold text-emerald-700 dark:text-emerald-400">+{mv.inQty.toLocaleString()}</td>
+                        <td className="py-3 px-3 font-mono font-semibold text-amber-800 dark:text-amber-400">-{mv.outQty.toLocaleString()}</td>
+                        <td className="py-3 px-3 font-mono font-black text-cyan-800 dark:text-cyan-400">
                           {stock.toLocaleString()} {p.unit || 'كرتونة'}
                         </td>
                         <td className="py-3 px-3 font-mono text-theme-muted">{min}</td>
-                        <td className="py-3 px-3 font-mono text-emerald-400">
+                        <td className="py-3 px-3 font-mono font-semibold text-emerald-700 dark:text-emerald-400">
                           {Number(p.salePrice || p.salePriceSdg || 0).toLocaleString()}
                         </td>
-                        <td className="py-3 px-3 font-mono text-amber-400">
+                        <td className="py-3 px-3 font-mono font-semibold text-amber-800 dark:text-amber-400">
                           {Number(p.salePriceEgp || 0).toLocaleString()}
                         </td>
                         <td className="py-3 px-3">
@@ -1019,7 +1041,7 @@ export const WarehousesModuleView: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => openQuickAdjustModal(p, 'SET')}
-                                className="p-1.5 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-400"
+                                className="p-1.5 rounded-lg bg-cyan-600/12 hover:bg-cyan-600/20 text-cyan-800 dark:text-cyan-300 border border-cyan-600/25"
                                 title="تعديل الرصيد الفعلي"
                               >
                                 <Edit3 className="w-4 h-4" />
@@ -1029,7 +1051,7 @@ export const WarehousesModuleView: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => handleDeleteProduct(p)}
-                                className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400"
+                                className="p-1.5 rounded-lg bg-red-600/12 hover:bg-red-600/20 text-red-700 dark:text-red-400 border border-red-600/25"
                                 title="حذف الصنف"
                               >
                                 <Trash2 className="w-4 h-4" />
@@ -1065,8 +1087,8 @@ export const WarehousesModuleView: React.FC = () => {
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-4">
             {duplicateWarehouseDocsCount > 0 && canDelete && (
-              <GlassCard className="p-3.5 border border-cyan-500/30 bg-cyan-500/10 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 text-xs">
-                <div className="flex items-center gap-2 text-cyan-300">
+              <GlassCard className="p-3.5 border border-cyan-600/35 bg-cyan-600/10 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 text-xs">
+                <div className="flex items-center gap-2 text-cyan-900 dark:text-cyan-300 font-semibold">
                   <Sparkles className="w-4 h-4 shrink-0" />
                   <span>
                     يوجد <strong>{duplicateWarehouseDocsCount}</strong> سجل مستودع مكرر في قاعدة البيانات تم دمجه تلقائياً في العرض.
@@ -1085,7 +1107,7 @@ export const WarehousesModuleView: React.FC = () => {
                     <div className="space-y-2">
                       <div className="flex justify-between items-start">
                         <div>
-                          <span className="text-[11px] font-mono text-cyan-400">{w.code}</span>
+                          <span className="text-[11px] font-mono font-bold text-cyan-800 dark:text-cyan-400">{w.code}</span>
                           <h3 className="text-base font-black text-theme-primary">{w.name}</h3>
                         </div>
                         <GlassBadge variant="cyan">{w.branch}</GlassBadge>
@@ -1094,21 +1116,21 @@ export const WarehousesModuleView: React.FC = () => {
                       <p className="text-xs text-theme-muted">المسؤول: {w.manager || 'أمين المستودع'}</p>
 
                       <div className="grid grid-cols-3 gap-2 pt-2 border-t border-theme text-center">
-                        <div className="p-2 rounded-lg bg-theme-base">
+                        <div className="p-2 rounded-lg bg-theme-base border border-theme">
                           <div className="text-[10px] text-theme-muted">الرصيد المتاح</div>
-                          <div className="text-xs font-black font-mono text-cyan-400 mt-0.5">
+                          <div className="text-xs font-black font-mono text-cyan-800 dark:text-cyan-400 mt-0.5">
                             {ws.netCartons.toLocaleString()}
                           </div>
                         </div>
-                        <div className="p-2 rounded-lg bg-theme-base">
+                        <div className="p-2 rounded-lg bg-theme-base border border-theme">
                           <div className="text-[10px] text-theme-muted">الوارد (+)</div>
-                          <div className="text-xs font-bold font-mono text-emerald-400 mt-0.5">
+                          <div className="text-xs font-bold font-mono text-emerald-700 dark:text-emerald-400 mt-0.5">
                             +{ws.inQty.toLocaleString()}
                           </div>
                         </div>
-                        <div className="p-2 rounded-lg bg-theme-base">
+                        <div className="p-2 rounded-lg bg-theme-base border border-theme">
                           <div className="text-[10px] text-theme-muted">المنصرف (-)</div>
-                          <div className="text-xs font-bold font-mono text-amber-400 mt-0.5">
+                          <div className="text-xs font-bold font-mono text-amber-800 dark:text-amber-400 mt-0.5">
                             -{ws.outQty.toLocaleString()}
                           </div>
                         </div>
@@ -1132,7 +1154,7 @@ export const WarehousesModuleView: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => handleResetWarehouseStock(w)}
-                            className="p-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/20"
+                            className="p-2 rounded-xl bg-amber-600/12 hover:bg-amber-600/20 text-amber-900 dark:text-amber-400 border border-amber-600/30"
                             title="تصفير أرصدة وحركات هذا المستودع"
                           >
                             <RotateCcw className="w-4 h-4" />
@@ -1140,7 +1162,7 @@ export const WarehousesModuleView: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => handleDeleteWarehouse(w)}
-                            className="p-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/20"
+                            className="p-2 rounded-xl bg-red-600/12 hover:bg-red-600/20 text-red-700 dark:text-red-400 border border-red-600/30"
                             title="حذف المستودع نهائياً ومزامنة الحذف مع الموبايل"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -1332,7 +1354,7 @@ export const WarehousesModuleView: React.FC = () => {
                     {canDelete && <th className="py-2.5 px-3">إجراء</th>}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/5">
+                <tbody className="divide-y divide-theme">
                   {(() => {
                     const whFilterSet = resolveWarehouseFilterIds(activeWhFilterId, warehouses);
                     return [...stockMoves]
@@ -1346,14 +1368,14 @@ export const WarehousesModuleView: React.FC = () => {
                           (products.length > 0 && !resolvedProd) ||
                           (warehouses.length > 0 && !resolvedWh);
                         return (
-                          <tr key={m.id} className="hover:bg-white/[0.02]">
+                          <tr key={m.id} className="hover:bg-black/[0.025] dark:hover:bg-white/[0.03] transition-colors">
                             <td className="py-2.5 px-3 font-mono text-theme-muted">
                               {new Date(m.createdAt || m.timestamp || Date.now()).toLocaleDateString('ar-EG')}
                             </td>
                             <td className="py-2.5 px-3 font-bold text-theme-primary">
                               {resolvedProd?.name || m.productName || `صنف محذوف (#${m.productId})`}
                               {isOrphan && (
-                                <span className="mr-1.5 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-normal">
+                                <span className="mr-1.5 px-1.5 py-0.5 rounded bg-amber-600/15 text-amber-900 dark:text-amber-300 text-[10px] font-bold">
                                   يتيم
                                 </span>
                               )}
@@ -1376,7 +1398,7 @@ export const WarehousesModuleView: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteStockMove(m)}
-                                  className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400"
+                                  className="p-1.5 rounded-lg bg-red-600/12 hover:bg-red-600/20 text-red-700 dark:text-red-400"
                                   title="حذف الحركة"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
@@ -1566,7 +1588,7 @@ export const WarehousesModuleView: React.FC = () => {
             />
           </div>
           {moveGuard.pendingRecord && (
-            <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 flex items-center justify-between gap-2 text-[11px]">
+            <div className="p-2.5 rounded-xl bg-amber-500/12 border border-amber-600/35 text-amber-900 dark:text-amber-300 font-semibold flex items-center justify-between gap-2 text-[11px]">
               <span>{moveGuard.statusMessage || 'لم يتم التأكد من نتيجة العملية بعد، لا تعِد إدخالها.'}</span>
               <GlassButton size="sm" variant="secondary" onClick={() => moveGuard.verifyPending()}>
                 التحقق من حالة العملية

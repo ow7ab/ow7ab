@@ -1990,7 +1990,7 @@ export const ChemistryLabModuleView: React.FC = () => {
                         <th className="p-2">الحالة</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-white/5">
+                    <tbody className="divide-y divide-theme">
                       {readinessReport.materialLines.map((line, idx) => (
                         <tr key={idx}>
                           <td className="p-2 font-bold text-theme-primary">{line.materialName}</td>

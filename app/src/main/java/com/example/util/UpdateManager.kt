@@ -2837,13 +2837,13 @@ class UpdateManager(private val context: Context) {
         val DEFAULT_APK_DOWNLOAD_URL = com.example.core.architecture.PmpAppVersionContract.DEFAULT_PAGES_APK_URL
 
         /**
-         * بيانات الإصدار المرجعي المنشور والمتحقق منه فعلياً (Version v21.0 / Build 21)
+         * بيانات الإصدار المرجعي المنشور والمتحقق منه فعلياً (Version v0.0.1 / Build 22)
          */
         val LATEST_CLOUD_RELEASE_INFO = UpdateInfo(
             versionCode = BuildConfig.VERSION_CODE.coerceAtLeast(com.example.core.architecture.PmpAppVersionContract.CURRENT_VERSION_CODE),
             versionName = BuildConfig.VERSION_NAME.ifBlank { com.example.core.architecture.PmpAppVersionContract.CURRENT_VERSION_NAME },
             downloadUrl = DEFAULT_APK_DOWNLOAD_URL,
-            releaseNotes = "إصدار v21.0 الشامل: تفعيل نظام الفحص الدوري للتحديثات وإشعارات التحديث غير المزعجة، ومنظومة Idempotency Protection System وحارس منع تكرار العمليات عبر Android وDesktop وWeb.",
+            releaseNotes = "إصدار v0.0.1 المعتمد: تحسين ألوان الأزرار والنصوص وتوحيد تباين المظهر النهاري والليلي، وتنظيم قوائم الويب وسطح المكتب، وتوحيد رقم الإصدار مع منظومة Idempotency Protection System.",
             isMandatory = false,
             sha256Checksum = "5445d7d226aeb1480f6b75499254cb2019d8d46daa2f2cea79bd80ee1de2e57c",
             minSupportedVersionCode = 1,

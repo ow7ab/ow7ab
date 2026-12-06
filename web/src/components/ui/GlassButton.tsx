@@ -50,7 +50,7 @@ export const GlassButton: React.FC<GlassButtonProps> = ({
         }
         onClick?.(e);
       }}
-      className={`btn ${variantClass} ${sizeClass} ${className}`}
+      className={`btn ${variantClass} ${sizeClass} ${className} transition-all`}
       style={{ opacity: isDisabled ? 0.65 : 1, cursor: isDisabled ? 'not-allowed' : 'pointer' }}
     >
       {isLoading ? (

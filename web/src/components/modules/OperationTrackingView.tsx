@@ -127,35 +127,35 @@ export const OperationTrackingView: React.FC = () => {
     switch (status) {
       case 'COMPLETED':
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-600/12 text-emerald-800 dark:text-emerald-300 border border-emerald-600/35">
             <CheckCircle2 className="w-3.5 h-3.5" />
             {REQUEST_STATUS_LABELS_AR.COMPLETED}
           </span>
         );
       case 'PENDING_CONFIRMATION':
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-600/12 text-amber-900 dark:text-amber-300 border border-amber-600/35">
             <AlertTriangle className="w-3.5 h-3.5" />
             {REQUEST_STATUS_LABELS_AR.PENDING_CONFIRMATION}
           </span>
         );
       case 'PROCESSING':
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-cyan-600/12 text-cyan-800 dark:text-cyan-300 border border-cyan-600/35">
             <Clock className="w-3.5 h-3.5" />
             {REQUEST_STATUS_LABELS_AR.PROCESSING}
           </span>
         );
       case 'FAILED':
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-red-500/15 text-red-300 border border-red-500/30">
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-red-600/12 text-red-700 dark:text-red-300 border border-red-600/35">
             <XCircle className="w-3.5 h-3.5" />
             {REQUEST_STATUS_LABELS_AR.FAILED}
           </span>
         );
       default:
         return (
-          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-500/15 text-slate-300 border border-slate-500/30">
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-theme-elevated text-theme-secondary border border-theme">
             {REQUEST_STATUS_LABELS_AR[status] || status}
           </span>
         );
@@ -182,30 +182,30 @@ export const OperationTrackingView: React.FC = () => {
     <div className="space-y-6" dir="rtl">
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <GlassCard className="p-4">
-          <div className="text-xs text-slate-400">إجمالي العمليات المتتبعة</div>
-          <div className="text-2xl font-bold text-white mt-1">{counts.total}</div>
+          <div className="text-xs text-theme-muted font-semibold">إجمالي العمليات المتتبعة</div>
+          <div className="text-2xl font-bold text-theme-primary mt-1">{counts.total}</div>
         </GlassCard>
         <GlassCard className="p-4">
-          <div className="text-xs text-emerald-300">مكتملة بنجاح (محمية من التكرار)</div>
-          <div className="text-2xl font-bold text-emerald-400 mt-1">{counts.completed}</div>
+          <div className="text-xs text-emerald-800 dark:text-emerald-300 font-semibold">مكتملة بنجاح (محمية من التكرار)</div>
+          <div className="text-2xl font-bold text-emerald-700 dark:text-emerald-400 mt-1">{counts.completed}</div>
         </GlassCard>
         <GlassCard className="p-4">
-          <div className="text-xs text-amber-300">عمليات معلقة / بانتظار التأكيد</div>
-          <div className="text-2xl font-bold text-amber-400 mt-1">{counts.pending}</div>
+          <div className="text-xs text-amber-900 dark:text-amber-300 font-semibold">عمليات معلقة / بانتظار التأكيد</div>
+          <div className="text-2xl font-bold text-amber-800 dark:text-amber-400 mt-1">{counts.pending}</div>
         </GlassCard>
         <GlassCard className="p-4">
-          <div className="text-xs text-red-300">تعذر تنفيذها (آمنة لإعادة المحاولة)</div>
-          <div className="text-2xl font-bold text-red-400 mt-1">{counts.failed}</div>
+          <div className="text-xs text-red-700 dark:text-red-300 font-semibold">تعذر تنفيذها (آمنة لإعادة المحاولة)</div>
+          <div className="text-2xl font-bold text-red-700 dark:text-red-400 mt-1">{counts.failed}</div>
         </GlassCard>
       </div>
 
       <GlassCard className="p-5 space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <ShieldCheck className="w-5 h-5 text-cyan-400" />
+            <ShieldCheck className="w-5 h-5 text-cyan-700 dark:text-cyan-400" />
             <div>
-              <h3 className="text-lg font-bold text-white">سجل متابعة العمليات ومنع التكرار</h3>
-              <p className="text-xs text-slate-400">
+              <h3 className="text-lg font-bold text-theme-primary">سجل متابعة العمليات ومنع التكرار</h3>
+              <p className="text-xs text-theme-secondary">
                 متابعة مفاتيح الطلبات الفريدة (Idempotency Keys) وحالات التنفيذ والتحقق من العمليات المعلقة
               </p>
             </div>
@@ -223,7 +223,7 @@ export const OperationTrackingView: React.FC = () => {
         </div>
 
         {statusBanner && (
-          <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-cyan-200 text-xs flex items-center gap-2">
+          <div className="p-3 rounded-xl bg-cyan-600/12 border border-cyan-600/35 text-cyan-900 dark:text-cyan-200 text-xs font-semibold flex items-center gap-2">
             <Activity className="w-4 h-4 shrink-0" />
             <span>{statusBanner}</span>
           </div>
@@ -231,13 +231,13 @@ export const OperationTrackingView: React.FC = () => {
 
         <div className="flex flex-col md:flex-row gap-3">
           <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-theme-muted absolute right-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder="بحث برقم الطلب، مرجع المستند، اسم المستخدم أو البيان..."
-              className="w-full pr-9 pl-3 py-2 rounded-xl bg-slate-900/60 border border-white/10 text-sm text-white placeholder-slate-400 focus:outline-none focus:border-cyan-400/50"
+              className="w-full pr-9 pl-3 py-2 rounded-xl bg-theme-base border border-theme text-sm text-theme-primary placeholder:text-theme-muted focus:outline-none focus:border-cyan-600"
             />
           </div>
           <div className="flex flex-wrap gap-2">
@@ -254,10 +254,10 @@ export const OperationTrackingView: React.FC = () => {
                 key={key}
                 type="button"
                 onClick={() => setStatusFilter(key)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
                   statusFilter === key
-                    ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/50'
-                    : 'bg-white/5 text-slate-300 border border-white/10 hover:bg-white/10'
+                    ? 'bg-cyan-700 text-white border-cyan-700 dark:bg-cyan-500/25 dark:text-cyan-200 dark:border-cyan-400/50'
+                    : 'bg-theme-base text-theme-primary border-theme hover:border-cyan-600/50'
                 }`}
               >
                 {label}
@@ -269,7 +269,7 @@ export const OperationTrackingView: React.FC = () => {
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-right border-collapse">
             <thead>
-              <tr className="border-b border-white/10 text-slate-400">
+              <tr className="border-b border-theme text-theme-muted font-extrabold">
                 <th className="py-2.5 px-3">معرف الطلب (Idempotency Key)</th>
                 <th className="py-2.5 px-3">نوع العملية</th>
                 <th className="py-2.5 px-3">المستند / المرجع</th>
@@ -280,41 +280,41 @@ export const OperationTrackingView: React.FC = () => {
                 <th className="py-2.5 px-3">إجراء التحقق</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-white/5">
+            <tbody className="divide-y divide-theme">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-8 text-center text-slate-400">
+                  <td colSpan={8} className="py-8 text-center text-theme-muted">
                     لا توجد عمليات مطابقة للبحث في سجل الحماية من التكرار.
                   </td>
                 </tr>
               ) : (
                 filtered.map((rec) => (
-                  <tr key={rec.idempotencyKey} className="hover:bg-white/5 transition-colors">
-                    <td className="py-2.5 px-3 font-mono text-[11px] text-cyan-300">
+                  <tr key={rec.idempotencyKey} className="hover:bg-black/[0.025] dark:hover:bg-white/[0.03] transition-colors">
+                    <td className="py-2.5 px-3 font-mono text-[11px] font-bold text-cyan-800 dark:text-cyan-300">
                       {rec.idempotencyKey}
                     </td>
-                    <td className="py-2.5 px-3 text-white font-medium">
+                    <td className="py-2.5 px-3 text-theme-primary font-semibold">
                       {OPERATION_TYPE_LABELS_AR[rec.operationType] || rec.operationType}
                     </td>
-                    <td className="py-2.5 px-3 text-slate-200">
-                      <div>{rec.resultReference || rec.documentReference || '—'}</div>
+                    <td className="py-2.5 px-3 text-theme-primary">
+                      <div className="font-semibold">{rec.resultReference || rec.documentReference || '—'}</div>
                       {rec.payloadSummary && (
-                        <div className="text-[11px] text-slate-400 truncate max-w-[200px]">
+                        <div className="text-[11px] text-theme-muted truncate max-w-[200px]">
                           {rec.payloadSummary}
                         </div>
                       )}
                     </td>
-                    <td className="py-2.5 px-3 text-slate-300">{rec.userId || '—'}</td>
-                    <td className="py-2.5 px-3 text-slate-300">
+                    <td className="py-2.5 px-3 text-theme-secondary">{rec.userId || '—'}</td>
+                    <td className="py-2.5 px-3 text-theme-secondary">
                       <div>{formatTime(rec.createdAt)}</div>
-                      <div className="text-[10px] text-slate-500">تحديث: {formatTime(rec.updatedAt)}</div>
+                      <div className="text-[10px] text-theme-muted">تحديث: {formatTime(rec.updatedAt)}</div>
                     </td>
                     <td className="py-2.5 px-3">{statusBadge(rec.requestStatus)}</td>
-                    <td className="py-2.5 px-3 text-slate-300 max-w-[220px]">
+                    <td className="py-2.5 px-3 text-theme-secondary max-w-[220px]">
                       {rec.errorDetails ? (
-                        <span className="text-red-300">{rec.errorDetails}</span>
+                        <span className="text-red-700 dark:text-red-300 font-semibold">{rec.errorDetails}</span>
                       ) : rec.resultReference ? (
-                        <span className="text-emerald-300">مرجع: {rec.resultReference}</span>
+                        <span className="text-emerald-800 dark:text-emerald-300 font-semibold">مرجع: {rec.resultReference}</span>
                       ) : (
                         '—'
                       )}
@@ -331,7 +331,7 @@ export const OperationTrackingView: React.FC = () => {
                           التحقق من حالة العملية
                         </GlassButton>
                       ) : (
-                        <span className="text-emerald-400 font-semibold">محمية ✓</span>
+                        <span className="text-emerald-700 dark:text-emerald-400 font-bold">محمية ✓</span>
                       )}
                     </td>
                   </tr>

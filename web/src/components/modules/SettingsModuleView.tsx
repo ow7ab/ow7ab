@@ -726,8 +726,8 @@ export const SettingsModuleView: React.FC = () => {
                             className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-all min-h-[34px] ${
                               auditFilter === key
                                 ? key === 'SECURITY'
-                                  ? 'bg-rose-500/20 border-rose-500/50 text-rose-300'
-                                  : 'bg-pmp-primary/20 border-pmp-primary text-pmp-primary'
+                                  ? 'bg-rose-600/15 border-rose-600/45 text-rose-800 dark:text-rose-300'
+                                  : 'bg-pmp-primary/15 border-pmp-primary text-pmp-primary'
                                 : 'bg-theme-base border-theme text-theme-secondary hover:text-theme-primary'
                             }`}
                           >
@@ -763,16 +763,20 @@ export const SettingsModuleView: React.FC = () => {
                               key={log.id}
                               className={`p-3 rounded-xl border text-xs space-y-1 ${
                                 isTamper
-                                  ? 'bg-rose-500/10 border-rose-500/40'
+                                  ? 'bg-rose-600/10 border-rose-600/35'
                                   : isDup
-                                  ? 'bg-amber-500/10 border-amber-500/40'
+                                  ? 'bg-amber-600/10 border-amber-600/35'
                                   : 'bg-theme-base border-theme'
                               }`}
                             >
                               <div className="flex justify-between items-center gap-2">
                                 <span
                                   className={`font-bold ${
-                                    isTamper ? 'text-rose-400' : isDup ? 'text-amber-400' : 'text-pmp-primary'
+                                    isTamper
+                                      ? 'text-rose-800 dark:text-rose-400'
+                                      : isDup
+                                      ? 'text-amber-900 dark:text-amber-400'
+                                      : 'text-pmp-primary'
                                   }`}
                                 >
                                   {log.action}

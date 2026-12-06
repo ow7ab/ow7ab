@@ -45,37 +45,39 @@ test.after(() => {
   fs.rmSync(tmpOutDir, { recursive: true, force: true });
 });
 
-test('Version synchronization: Android, Web, Desktop, and JSON manifests are aligned on v21.0 (Build 21)', () => {
-  assert.equal(APP_VERSION_CONTRACT.CURRENT_VERSION_CODE, 21);
-  assert.equal(APP_VERSION_CONTRACT.CURRENT_VERSION_NAME, '21.0');
-  assert.equal(APP_VERSION_CONTRACT.VERSION_NAME, 'v21.0');
-  assert.equal(APP_VERSION_CONTRACT.WINDOWS_VERSION_NAME, '21.0.0');
+test('Version synchronization: Android, Web, Desktop, and JSON manifests are aligned on v0.0.1 (Build 22)', () => {
+  assert.equal(APP_VERSION_CONTRACT.CURRENT_VERSION_CODE, 22);
+  assert.equal(APP_VERSION_CONTRACT.CURRENT_VERSION_NAME, '0.0.1');
+  assert.equal(APP_VERSION_CONTRACT.VERSION_NAME, 'v0.0.1');
+  assert.equal(APP_VERSION_CONTRACT.WINDOWS_VERSION_NAME, '0.0.1');
 
-  assert.equal(ReleaseService.DEFAULT_STABLE_RELEASE.versionCode, 21);
-  assert.equal(ReleaseService.DEFAULT_STABLE_RELEASE.versionName, 'v21.0');
-  assert.equal(ReleaseService.DEFAULT_DESKTOP_RELEASE.versionName, 'v21.0.0');
+  assert.equal(ReleaseService.DEFAULT_STABLE_RELEASE.versionCode, 22);
+  assert.equal(ReleaseService.DEFAULT_STABLE_RELEASE.versionName, 'v0.0.1');
+  assert.equal(ReleaseService.DEFAULT_DESKTOP_RELEASE.versionName, 'v0.0.1');
 
   const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const webPkg = JSON.parse(fs.readFileSync(path.join(WEB_DIR, 'package.json'), 'utf8'));
   const desktopPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'desktop/package.json'), 'utf8'));
 
-  assert.equal(rootPkg.version, '21.0.0');
-  assert.equal(webPkg.version, '21.0.0');
-  assert.equal(desktopPkg.version, '21.0.0');
+  assert.equal(rootPkg.version, '0.0.1');
+  assert.equal(webPkg.version, '0.0.1');
+  assert.equal(desktopPkg.version, '0.0.1');
 
   const rootVersion = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'version.json'), 'utf8'));
   const pubVersion = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'public/version.json'), 'utf8'));
   const webPubVersion = JSON.parse(fs.readFileSync(path.join(WEB_DIR, 'public/version.json'), 'utf8'));
-  assert.ok(rootVersion.versionCode >= 21, 'version.json versionCode must be >= 21');
+  assert.equal(rootVersion.versionCode, 22, 'version.json versionCode must be 22');
+  assert.equal(rootVersion.versionName, 'v0.0.1', 'version.json versionName must be v0.0.1');
   assert.equal(pubVersion.versionCode, rootVersion.versionCode, 'public/version.json must match version.json');
-  assert.ok(webPubVersion.versionCode >= 21, 'web/public/version.json versionCode must be >= 21');
+  assert.equal(webPubVersion.versionCode, 22, 'web/public/version.json versionCode must be 22');
+  assert.equal(webPubVersion.versionName, 'v0.0.1', 'web/public/version.json versionName must be v0.0.1');
 
   for (const rel of ['public/releases-history.json', 'web/public/releases-history.json']) {
     const history = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, rel), 'utf8'));
     const entries = Array.isArray(history) ? history : history.releases;
     assert.ok(Array.isArray(entries) && entries.length > 0, `${rel} must contain a non-empty releases array`);
-    assert.ok(entries[0].versionCode >= 21, `${rel} latest entry must be versionCode >= 21`);
-    assert.ok(String(entries[0].versionName).length > 0, `${rel} latest entry must have versionName`);
+    assert.equal(entries[0].versionCode, 22, `${rel} latest entry must be versionCode 22`);
+    assert.equal(entries[0].versionName, 'v0.0.1', `${rel} latest entry must be v0.0.1`);
   }
 
   const heroSource = fs.readFileSync(path.join(SRC_DIR, 'components/sections/HeroSection.tsx'), 'utf8');
@@ -222,8 +224,8 @@ test('Web Server: serves root, SPA routes, version.json, and compiled JS/CSS/ima
     const versionRes = await httpGet('/version.json');
     assert.equal(versionRes.status, 200);
     const parsedVersion = JSON.parse(versionRes.body);
-    assert.ok(parsedVersion.versionCode >= 21);
-    assert.ok(String(parsedVersion.versionName).length > 0);
+    assert.ok(parsedVersion.versionCode >= 22);
+    assert.equal(parsedVersion.versionName, 'v0.0.1');
 
     const emblemRes = await httpGet('/assets/ic_pmp_emblem.png');
     assert.equal(emblemRes.status, 200);

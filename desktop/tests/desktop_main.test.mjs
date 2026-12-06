@@ -97,7 +97,7 @@ test('Desktop Print & Update Isolation: strips scripts/iframes/handlers and reje
   assert.equal(security.isSafeLocalFilePath('smb://evil/share'), false);
   assert.equal(security.isSafeLocalFilePath('../secret.txt'), false);
 
-  assert.equal(security.isValidDesktopReleaseAssetName('pmp-paints-desktop-setup-21.0.0-x64.exe'), true);
+  assert.equal(security.isValidDesktopReleaseAssetName('pmp-paints-desktop-setup-0.0.1-x64.exe'), true);
   assert.equal(security.isValidDesktopReleaseAssetName('latest.yml'), true);
   assert.equal(security.isValidDesktopReleaseAssetName('pmp-paints-latest.apk'), false);
 });
@@ -166,7 +166,7 @@ test('Desktop Unified Sync Bridge v2: stable node identity, status clamping, loo
   const os = require('os');
   const tmpStateFile = path.join(os.tmpdir(), `pmp-sync-bridge-test-${Date.now()}.json`);
   try {
-    const bridgeA = createDesktopSyncBridge({ appVersion: '21.0.0', stateFilePath: tmpStateFile });
+    const bridgeA = createDesktopSyncBridge({ appVersion: '0.0.1', stateFilePath: tmpStateFile });
     const infoA = bridgeA.getSyncBridgeInfo();
     assert.equal(infoA.protocolVersion, SYNC_PROTOCOL_VERSION);
     assert.equal(infoA.protocolVersion, 'SYNC-V2');
@@ -177,7 +177,7 @@ test('Desktop Unified Sync Bridge v2: stable node identity, status clamping, loo
     assert.match(infoA.nodeId, /^SYNC-NODE-DESKTOP-[A-F0-9]{12}$/);
 
     // Second instance reading same state file reuses identical nodeId
-    const bridgeB = createDesktopSyncBridge({ appVersion: '21.0.0', stateFilePath: tmpStateFile });
+    const bridgeB = createDesktopSyncBridge({ appVersion: '0.0.1', stateFilePath: tmpStateFile });
     assert.equal(bridgeB.getSyncBridgeInfo().nodeId, infoA.nodeId);
 
     // Heartbeat updates status and clamps invalid statuses safely to ONLINE

@@ -354,7 +354,7 @@ export const ReportsCenterView: React.FC<{ initialTab?: ReportTab }> = ({ initia
       {/* Header */}
       <GlassCard className="p-5 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
         <div className="flex items-center gap-3">
-          <div className="w-12 h-12 rounded-2xl bg-red-600/15 border border-red-500/30 flex items-center justify-center text-red-400">
+          <div className="w-12 h-12 rounded-2xl bg-red-600/12 border border-red-600/30 flex items-center justify-center text-red-700 dark:text-red-400">
             <FileText className="w-6 h-6" />
           </div>
           <div>
@@ -395,27 +395,27 @@ export const ReportsCenterView: React.FC<{ initialTab?: ReportTab }> = ({ initia
 
       {/* Executive Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <GlassCard className="p-4 border-r-4 border-r-emerald-500">
-          <p className="text-xs text-theme-muted">إجمالي المبيعات المعتمدة (SDG)</p>
-          <p className="text-xl font-black text-emerald-400 font-mono mt-1">
+        <GlassCard className="p-4 border-r-4 border-r-emerald-600">
+          <p className="text-xs text-theme-muted font-semibold">إجمالي المبيعات المعتمدة (SDG)</p>
+          <p className="text-xl font-black text-emerald-700 dark:text-emerald-400 font-mono mt-1">
             {totalSalesSdg.toLocaleString()} SDG
           </p>
         </GlassCard>
-        <GlassCard className="p-4 border-r-4 border-r-amber-500">
-          <p className="text-xs text-theme-muted">سيولة الخزن النقدية (SDG) — {distinctCashboxes.length} خزنة</p>
-          <p className="text-xl font-black text-amber-400 font-mono mt-1">
+        <GlassCard className="p-4 border-r-4 border-r-amber-600">
+          <p className="text-xs text-theme-muted font-semibold">سيولة الخزن النقدية (SDG) — {distinctCashboxes.length} خزنة</p>
+          <p className="text-xl font-black text-amber-800 dark:text-amber-400 font-mono mt-1">
             {cashboxBalances.SDG.toLocaleString()} SDG
           </p>
         </GlassCard>
-        <GlassCard className="p-4 border-r-4 border-r-cyan-500">
-          <p className="text-xs text-theme-muted">إجمالي أرصدة الكراتين بالمخازن</p>
-          <p className="text-xl font-black text-cyan-400 font-mono mt-1">
+        <GlassCard className="p-4 border-r-4 border-r-cyan-600">
+          <p className="text-xs text-theme-muted font-semibold">إجمالي أرصدة الكراتين بالمخازن</p>
+          <p className="text-xl font-black text-cyan-800 dark:text-cyan-400 font-mono mt-1">
             {computedProducts.reduce((s, p) => s + Math.max(0, Number(p.currentStock || 0)), 0).toLocaleString()} كرتونة
           </p>
         </GlassCard>
-        <GlassCard className="p-4 border-r-4 border-r-red-500">
-          <p className="text-xs text-theme-muted">إجمالي مديونيات العملاء (SDG)</p>
-          <p className="text-xl font-black text-red-400 font-mono mt-1">
+        <GlassCard className="p-4 border-r-4 border-r-red-600">
+          <p className="text-xs text-theme-muted font-semibold">إجمالي مديونيات العملاء (SDG)</p>
+          <p className="text-xl font-black text-red-700 dark:text-red-400 font-mono mt-1">
             {totalDebtSdg.toLocaleString()} SDG
           </p>
         </GlassCard>
@@ -440,7 +440,7 @@ export const ReportsCenterView: React.FC<{ initialTab?: ReportTab }> = ({ initia
             className={`px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 transition-all ${
               selectedReport === tab.id
                 ? 'bg-red-600 text-white shadow-lg shadow-red-600/25'
-                : 'bg-theme-surface text-theme-secondary hover:text-theme-primary border border-theme'
+                : 'bg-theme-surface text-theme-primary hover:border-red-600/40 border border-theme'
             }`}
           >
             {tab.icon}
@@ -451,9 +451,9 @@ export const ReportsCenterView: React.FC<{ initialTab?: ReportTab }> = ({ initia
 
       {/* Specific Customer Selector when 'المديونيات' is active */}
       {selectedReport === 'المديونيات' && (
-        <GlassCard className="p-4 border-r-4 border-r-red-500 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+        <GlassCard className="p-4 border-r-4 border-r-red-600 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
           <div className="flex items-center gap-2 text-xs font-bold text-theme-primary">
-            <Filter className="w-4 h-4 text-red-500" />
+            <Filter className="w-4 h-4 text-red-600 dark:text-red-400" />
             <span>تخصيص كشف الحساب لعميل محدد أو جميع العملاء:</span>
           </div>
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
@@ -495,9 +495,9 @@ export const ReportsCenterView: React.FC<{ initialTab?: ReportTab }> = ({ initia
 
       {/* Specific Warehouse Selector when 'المخزون' is active */}
       {selectedReport === 'المخزون' && (
-        <GlassCard className="p-4 border-r-4 border-r-cyan-500 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+        <GlassCard className="p-4 border-r-4 border-r-cyan-600 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
           <div className="flex items-center gap-2 text-xs font-bold text-theme-primary">
-            <Filter className="w-4 h-4 text-cyan-400" />
+            <Filter className="w-4 h-4 text-cyan-700 dark:text-cyan-400" />
             <span>تصفية تقرير جرد المخزون حسب المستودع:</span>
           </div>
           <select
@@ -535,7 +535,7 @@ export const ReportsCenterView: React.FC<{ initialTab?: ReportTab }> = ({ initia
           <div className="overflow-x-auto">
             <table className="w-full text-xs text-right">
               <thead>
-                <tr className="border-b border-theme text-theme-muted">
+                <tr className="border-b border-theme text-theme-muted font-extrabold">
                   {reportPayload.headers.map((h, i) => (
                     <th key={i} className="py-3 px-3">
                       {h}
@@ -543,9 +543,9 @@ export const ReportsCenterView: React.FC<{ initialTab?: ReportTab }> = ({ initia
                   ))}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-white/5">
+              <tbody className="divide-y divide-theme">
                 {reportPayload.rows.map((row, rIdx) => (
-                  <tr key={rIdx} className="hover:bg-white/[0.02]">
+                  <tr key={rIdx} className="hover:bg-black/[0.025] dark:hover:bg-white/[0.03] transition-colors">
                     {row.map((cell, cIdx) => (
                       <td key={cIdx} className="py-2.5 px-3 text-theme-primary">
                         {cell}

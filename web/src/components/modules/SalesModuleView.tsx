@@ -1334,7 +1334,7 @@ export const SalesModuleView: React.FC = () => {
                     </thead>
                     <tbody className="divide-y divide-theme">
                       {selectedCustomerStatement.entries.map((entry, idx) => (
-                        <tr key={entry.id} className="hover:bg-white/[0.02]">
+                        <tr key={entry.id} className="hover:bg-black/[0.025] dark:hover:bg-white/[0.03] transition-colors">
                           <td className="py-2.5 px-3 font-mono text-theme-muted">{idx + 1}</td>
                           <td className="py-2.5 px-3 font-mono text-theme-secondary">{entry.dateFormatted}</td>
                           <td className="py-2.5 px-3">
@@ -1401,7 +1401,7 @@ export const SalesModuleView: React.FC = () => {
                     return (
                       <tr
                         key={c.id}
-                        className={isSelected ? 'bg-red-600/10' : 'hover:bg-white/[0.02]'}
+                        className={isSelected ? 'bg-red-600/10' : 'hover:bg-black/[0.025] dark:hover:bg-white/[0.03] transition-colors'}
                       >
                         <td className="py-2.5 px-3 font-bold text-theme-primary">{c.name}</td>
                         <td className="py-2.5 px-3 font-mono text-theme-secondary">{c.phone || '-'}</td>

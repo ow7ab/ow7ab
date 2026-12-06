@@ -670,7 +670,7 @@ export const AccountingModuleView: React.FC<{ initialMode?: AccountingViewMode }
                       <th className="py-2.5 px-3">صافي الرصيد</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-white/5">
+                  <tbody className="divide-y divide-theme">
                     {trialBalance.rows.map((r) => (
                       <tr key={r.accountCode}>
                         <td className="py-2 px-3 font-mono font-bold">{r.accountCode}</td>
@@ -858,7 +858,7 @@ export const AccountingModuleView: React.FC<{ initialMode?: AccountingViewMode }
             />
           </div>
           {manualGuard.pendingRecord && (
-            <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 flex items-center justify-between gap-2 text-[11px]">
+            <div className="p-2.5 rounded-xl bg-amber-500/12 border border-amber-600/35 text-amber-900 dark:text-amber-300 font-semibold flex items-center justify-between gap-2 text-[11px]">
               <span>{manualGuard.statusMessage || 'لم يتم التأكد من نتيجة العملية بعد، لا تعِد إدخالها.'}</span>
               <GlassButton size="sm" variant="secondary" onClick={() => manualGuard.verifyPending()}>
                 التحقق من حالة العملية
@@ -896,7 +896,7 @@ export const AccountingModuleView: React.FC<{ initialMode?: AccountingViewMode }
             />
           </div>
           {reverseGuard.pendingRecord && (
-            <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 flex items-center justify-between gap-2 text-[11px]">
+            <div className="p-2.5 rounded-xl bg-amber-500/12 border border-amber-600/35 text-amber-900 dark:text-amber-300 font-semibold flex items-center justify-between gap-2 text-[11px]">
               <span>{reverseGuard.statusMessage || 'لم يتم التأكد من نتيجة العملية بعد، لا تعِد إدخالها.'}</span>
               <GlassButton size="sm" variant="secondary" onClick={() => reverseGuard.verifyPending()}>
                 التحقق من حالة العملية

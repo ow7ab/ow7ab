@@ -1394,7 +1394,10 @@ class ExampleUnitTest {
     assertEquals(0, parsedVersion.patch)
 
     val parsedCurrent = com.example.core.architecture.PmpAppVersionContract.parseSemanticVersion(BuildConfig.VERSION_NAME)
-    assertTrue("Parsed major version of BuildConfig.VERSION_NAME must be positive", parsedCurrent.major > 0)
+    assertTrue(
+      "Parsed semantic version of BuildConfig.VERSION_NAME must be non-zero",
+      parsedCurrent.major > 0 || parsedCurrent.minor > 0 || parsedCurrent.patch > 0
+    )
 
     val currentCode = BuildConfig.VERSION_CODE
     val currentName = BuildConfig.VERSION_NAME
@@ -1410,10 +1413,14 @@ class ExampleUnitTest {
         remoteVersionName = nextName
       )
     )
-    assertTrue(BuildConfig.VERSION_CODE >= 21)
+    assertTrue(BuildConfig.VERSION_CODE >= 22)
     assertEquals(BuildConfig.VERSION_CODE, com.example.core.architecture.PmpAppVersionContract.CURRENT_VERSION_CODE)
     assertEquals(BuildConfig.VERSION_NAME, com.example.core.architecture.PmpAppVersionContract.CURRENT_VERSION_NAME)
-    assertTrue("Parsed major version must be >= 21", parsedCurrent.major >= 21)
+    assertEquals("0.0.1", BuildConfig.VERSION_NAME)
+    assertTrue(
+      "Parsed semantic version must be non-zero",
+      parsedCurrent.major > 0 || parsedCurrent.minor > 0 || parsedCurrent.patch > 0
+    )
     assertTrue(com.example.util.UpdateManager.DEFAULT_PERIODIC_CHECK_INTERVAL_MS >= 60_000L)
     assertTrue(com.example.util.UpdateManager.DEFAULT_NOTIFICATION_SNOOZE_MS >= 60_000L)
     assertEquals(

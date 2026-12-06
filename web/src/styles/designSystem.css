@@ -18,15 +18,15 @@
   --glass-border: rgba(255, 255, 255, 0.08);
 
   --text-primary: #F8FAFC;
-  --text-secondary: #94A3B8;
-  --text-muted: #64748B;
+  --text-secondary: #CBD5E1;
+  --text-muted: #94A3B8;
   --text-white: #FFFFFF;
 
   /* Brand Colors */
   --pmp-red: #DC2626;
   --pmp-red-light: #EF4444;
   --pmp-red-dark: #991B1B;
-  --pmp-red-soft: rgba(220, 38, 38, 0.12);
+  --pmp-red-soft: rgba(220, 38, 38, 0.14);
 
   --pmp-navy: #0B132B;
   --pmp-navy-card: #141C33;
@@ -34,15 +34,15 @@
 
   --pmp-cyan: #06B6D4;
   --pmp-cyan-light: #38BDF8;
-  --pmp-cyan-soft: rgba(6, 182, 212, 0.12);
+  --pmp-cyan-soft: rgba(6, 182, 212, 0.14);
 
   --pmp-gold: #F59E0B;
   --pmp-gold-dark: #D97706;
-  --pmp-gold-soft: rgba(245, 158, 11, 0.12);
+  --pmp-gold-soft: rgba(245, 158, 11, 0.14);
 
   --pmp-green: #10B981;
   --pmp-green-dark: #059669;
-  --pmp-green-soft: rgba(16, 185, 129, 0.12);
+  --pmp-green-soft: rgba(16, 185, 129, 0.14);
 
   --gradient-red: linear-gradient(135deg, #DC2626 0%, #991B1B 100%);
   --gradient-blue: linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%);
@@ -60,28 +60,41 @@
   --radius-full: 9999px;
 }
 
+html[data-theme="daylight"],
 [data-theme="daylight"] {
-  --bg-primary: #F0F4F8;
+  --bg-primary: #EEF2F7;
   --bg-secondary: #E2E8F0;
   --surface-primary: #FFFFFF;
-  --surface-card: rgba(248, 250, 252, 0.96);
-  --surface-elevated: #FFFFFF;
+  --surface-card: rgba(255, 255, 255, 0.98);
+  --surface-elevated: #F8FAFC;
   --surface-subtle: #F1F5F9;
-  --border-subtle: #DCE4EE;
+  --border-subtle: #CBD5E1;
   --border-highlight: #94A3B8;
-  --glass-border: rgba(15, 23, 42, 0.08);
+  --glass-border: rgba(15, 23, 42, 0.12);
 
   --text-primary: #0F172A;
-  --text-secondary: #334155;
-  --text-muted: #64748B;
+  --text-secondary: #1E293B;
+  --text-muted: #475569;
   --text-white: #0F172A;
 
-  --pmp-red-soft: rgba(220, 38, 38, 0.08);
-  --pmp-cyan-soft: rgba(6, 182, 212, 0.08);
-  --pmp-gold-soft: rgba(245, 158, 11, 0.08);
-  --pmp-green-soft: rgba(16, 185, 129, 0.08);
+  --pmp-red: #DC2626;
+  --pmp-red-light: #B91C1C;
+  --pmp-red-dark: #991B1B;
+  --pmp-red-soft: rgba(220, 38, 38, 0.10);
 
-  --gradient-card: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(248, 250, 252, 0.95) 100%);
+  --pmp-cyan: #0284C7;
+  --pmp-cyan-light: #0369A1;
+  --pmp-cyan-soft: rgba(2, 132, 199, 0.10);
+
+  --pmp-gold: #B45309;
+  --pmp-gold-dark: #92400E;
+  --pmp-gold-soft: rgba(180, 83, 9, 0.10);
+
+  --pmp-green: #047857;
+  --pmp-green-dark: #065F46;
+  --pmp-green-soft: rgba(4, 120, 87, 0.10);
+
+  --gradient-card: linear-gradient(180deg, rgba(255, 255, 255, 0.99) 0%, rgba(248, 250, 252, 0.97) 100%);
   --shadow-sm: 0 2px 6px rgba(15, 23, 42, 0.06);
   --shadow-md: 0 10px 24px -4px rgba(15, 23, 42, 0.08);
   --shadow-lg: 0 20px 40px -10px rgba(15, 23, 42, 0.12);
@@ -116,14 +129,14 @@ body {
   background: var(--surface-card);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
-  border: 1px solid var(--glass-border);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-md);
   transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .glass-panel:hover {
-  border-color: rgba(220, 38, 38, 0.35);
+  border-color: rgba(220, 38, 38, 0.38);
   box-shadow: var(--shadow-lg);
 }
 
@@ -141,25 +154,25 @@ body {
 .badge-red {
   background: var(--pmp-red-soft);
   color: var(--pmp-red-light);
-  border: 1px solid rgba(220, 38, 38, 0.3);
+  border: 1px solid rgba(220, 38, 38, 0.35);
 }
 
 .badge-cyan {
   background: var(--pmp-cyan-soft);
   color: var(--pmp-cyan-light);
-  border: 1px solid rgba(6, 182, 212, 0.3);
+  border: 1px solid rgba(2, 132, 199, 0.35);
 }
 
 .badge-green {
   background: var(--pmp-green-soft);
   color: var(--pmp-green);
-  border: 1px solid rgba(16, 185, 129, 0.3);
+  border: 1px solid rgba(4, 120, 87, 0.35);
 }
 
 .badge-gold {
   background: var(--pmp-gold-soft);
   color: var(--pmp-gold);
-  border: 1px solid rgba(245, 158, 11, 0.3);
+  border: 1px solid rgba(180, 83, 9, 0.35);
 }
 
 .btn {
@@ -200,7 +213,7 @@ body {
 }
 
 .btn-secondary:hover {
-  background: var(--border-subtle);
+  background: var(--surface-subtle);
   border-color: var(--border-highlight);
 }
 
@@ -213,6 +226,68 @@ body {
 .btn-cyan:hover {
   box-shadow: 0 6px 22px rgba(6, 182, 212, 0.5);
   transform: translateY(-1px);
+}
+
+.divide-theme > :not([hidden]) ~ :not([hidden]) {
+  border-color: var(--border-subtle);
+}
+
+/* Global Daylight Mode Contrast Safeguards across all ERP modules */
+html[data-theme="daylight"] .text-cyan-400,
+html[data-theme="daylight"] .text-cyan-300,
+html[data-theme="daylight"] .text-cyan-200 {
+  color: #0E7490;
+}
+html[data-theme="daylight"] .text-emerald-400,
+html[data-theme="daylight"] .text-emerald-300,
+html[data-theme="daylight"] .text-green-400,
+html[data-theme="daylight"] .text-green-300 {
+  color: #047857;
+}
+html[data-theme="daylight"] .text-amber-400,
+html[data-theme="daylight"] .text-amber-300,
+html[data-theme="daylight"] .text-yellow-400,
+html[data-theme="daylight"] .text-yellow-300 {
+  color: #92400E;
+}
+html[data-theme="daylight"] .text-red-400,
+html[data-theme="daylight"] .text-red-300,
+html[data-theme="daylight"] .text-rose-400,
+html[data-theme="daylight"] .text-rose-300 {
+  color: #B91C1C;
+}
+html[data-theme="daylight"] .text-sky-400,
+html[data-theme="daylight"] .text-sky-300 {
+  color: #0369A1;
+}
+html[data-theme="daylight"] .text-slate-400,
+html[data-theme="daylight"] .text-slate-300,
+html[data-theme="daylight"] .text-gray-400,
+html[data-theme="daylight"] .text-gray-300 {
+  color: #475569;
+}
+html[data-theme="daylight"] .divide-white\/5 > :not([hidden]) ~ :not([hidden]),
+html[data-theme="daylight"] .divide-white\/10 > :not([hidden]) ~ :not([hidden]) {
+  border-color: rgba(15, 23, 42, 0.10);
+}
+html[data-theme="daylight"] .border-white\/10 {
+  border-color: rgba(15, 23, 42, 0.14);
+}
+html[data-theme="daylight"] .hover\:bg-white\/\[0\.02\]:hover,
+html[data-theme="daylight"] .hover\:bg-white\/5:hover {
+  background-color: rgba(15, 23, 42, 0.035);
+}
+
+/* Viewport-locked ERP Portal layout on md+ screens so sidebar never clips on scroll */
+@media (min-width: 768px) {
+  .pmp-portal-shell {
+    height: 100dvh;
+    overflow: hidden;
+  }
+  .pmp-desktop-shell .pmp-portal-shell {
+    height: 100%;
+    overflow: hidden;
+  }
 }
 
 /* Form inputs */

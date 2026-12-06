@@ -1,7 +1,7 @@
 {
   "name": "pmp-paints-erp-workspace",
   "private": true,
-  "version": "21.0.0",
+  "version": "0.0.1",
   "description": "PMP PAINTS Enterprise Cloud ERP — Unified Web, Cloudflare Worker & Windows Desktop Orchestrator",
   "engines": {
     "node": ">=20"

@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.pmppaints.erp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 21
-    versionName = "21.0"
+    versionCode = 22
+    versionName = "0.0.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -90,9 +90,9 @@ Thread.getAllStackTraces().keys
     .filter { it.name.startsWith("AWT-EventQueue") }
     .forEach { it.uncaughtExceptionHandler = kspAwtSafeHandler }
 
-val defaultConfiguredVersionCode: Int = android.defaultConfig.versionCode ?: 21
+val defaultConfiguredVersionCode: Int = android.defaultConfig.versionCode ?: 22
 val defaultConfiguredVersionName: String =
-    android.defaultConfig.versionName?.takeIf { it.isNotBlank() } ?: "21.0"
+    android.defaultConfig.versionName?.takeIf { it.isNotBlank() } ?: "0.0.1"
 val resolvedVersionCode: Int =
     (project.findProperty("versionCode")?.toString()?.toIntOrNull()) ?: defaultConfiguredVersionCode
 val resolvedVersionName: String =

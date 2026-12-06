@@ -69,10 +69,10 @@ function persistNodeState(stateFilePath, state) {
  * Guarantees a stable SYNC-NODE-DESKTOP-* identity, strict SYNC-V2 protocol contract,
  * zero exposed secrets, and sanitized heartbeat telemetry.
  */
-function createDesktopSyncBridge({ appVersion = '21.0.0', stateFilePath = null } = {}) {
+function createDesktopSyncBridge({ appVersion = '0.0.1', stateFilePath = null } = {}) {
   const persistedNodeId = readPersistedNodeId(stateFilePath);
   const initialNodeId = persistedNodeId || generateDesktopNodeId();
-  const safeAppVersion = sanitizeString(appVersion, 40, '21.0.0');
+  const safeAppVersion = sanitizeString(appVersion, 40, '0.0.1');
   const deviceLabel = sanitizeString(`Desktop (${os.platform()} ${os.arch()})`, 96, 'Desktop');
 
   const state = {

@@ -27,7 +27,7 @@ import {
   DESKTOP_EXPORT_NOTICE_EVENT,
   DESKTOP_GLOBAL_SHORTCUT_EVENT
 } from '../../utils/desktopBridge';
-import { resolveAssetUrl } from '../../config/appVersionContract';
+import { APP_VERSION_CONTRACT, resolveAssetUrl } from '../../config/appVersionContract';
 import { useLanguage } from '../../context/LanguageContext';
 import { ErpDataService } from '../../services/ErpDataService';
 
@@ -189,7 +189,7 @@ export const DesktopWindowChrome: React.FC<{ children: React.ReactNode }> = ({ c
   };
 
   return (
-    <div className="h-screen w-screen flex flex-col overflow-hidden bg-theme-base text-theme-primary">
+    <div className="pmp-desktop-shell h-screen w-screen flex flex-col overflow-hidden bg-theme-base text-theme-primary">
       {/* Native-feeling Frameless Custom Desktop Titlebar */}
       <div
         className="h-9 shrink-0 bg-theme-surface border-b border-theme flex items-center justify-between px-2.5 select-none z-50"
@@ -208,8 +208,8 @@ export const DesktopWindowChrome: React.FC<{ children: React.ReactNode }> = ({ c
           <span className="text-[11.5px] font-black tracking-tight text-theme-primary truncate">
             PMP PAINTS ERP
           </span>
-          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-pmp-primary/15 text-pmp-primary border border-pmp-primary/25 hidden sm:inline">
-            Desktop
+          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-600/12 text-red-700 dark:text-red-400 border border-red-600/30 hidden sm:inline">
+            Desktop v{APP_VERSION_CONTRACT.WINDOWS_VERSION_NAME}
           </span>
         </div>
 
@@ -223,10 +223,10 @@ export const DesktopWindowChrome: React.FC<{ children: React.ReactNode }> = ({ c
             onClick={() => {
               window.dispatchEvent(new CustomEvent(DESKTOP_GLOBAL_SHORTCUT_EVENT, { detail: 'GLOBAL_SEARCH' }));
             }}
-            className="hidden sm:flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-theme-base border border-theme text-theme-secondary hover:text-theme-primary hover:border-pmp-primary/50 text-[10.5px] font-bold transition-all"
+            className="hidden sm:flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-theme-base border border-theme text-theme-primary hover:border-red-600/50 text-[10.5px] font-bold transition-all"
             title={language === 'ar' ? 'فتح البحث الشامل (Ctrl+K)' : 'Global Search (Ctrl+K)'}
           >
-            <Search className="w-3 h-3 text-pmp-primary" />
+            <Search className="w-3 h-3 text-red-600 dark:text-red-400" />
             <span>{language === 'ar' ? 'بحث سريع' : 'Quick Search'}</span>
             <kbd className="text-[9px] font-mono text-theme-muted px-1 rounded bg-theme-surface border border-theme">
               Ctrl+K
@@ -236,10 +236,10 @@ export const DesktopWindowChrome: React.FC<{ children: React.ReactNode }> = ({ c
           <button
             type="button"
             onClick={recheckConnectivity}
-            className={`flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10.5px] font-bold border transition-all ${
+            className={`flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10.5px] font-bold border transition-all ${
               isOnline
-                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/20'
-                : 'bg-red-500/15 border-red-500/40 text-red-400 hover:bg-red-500/25'
+                ? 'bg-emerald-600/12 border-emerald-600/35 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-600/20'
+                : 'bg-red-600/15 border-red-600/40 text-red-700 dark:text-red-400 hover:bg-red-600/25'
             }`}
             title={language === 'ar' ? 'فحص حالة الاتصال بالسحابة' : 'Check Cloud Connectivity'}
           >
@@ -271,7 +271,7 @@ export const DesktopWindowChrome: React.FC<{ children: React.ReactNode }> = ({ c
                   void bridge.downloadDesktopUpdate();
                 }
               }}
-              className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-400 hover:bg-amber-500/25 text-[10.5px] font-bold"
+              className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-600/35 text-amber-900 dark:text-amber-300 hover:bg-amber-500/25 text-[10.5px] font-bold"
             >
               <Download className="w-3 h-3" />
               <span>
@@ -347,8 +347,8 @@ export const DesktopWindowChrome: React.FC<{ children: React.ReactNode }> = ({ c
 
       {/* Offline Safety Banner */}
       {!isOnline && (
-        <div className="bg-red-600/15 border-b border-red-500/35 px-4 py-2 flex items-center justify-between gap-3 text-xs shrink-0">
-          <div className="flex items-center gap-2 text-red-400 font-bold">
+        <div className="bg-red-600/15 border-b border-red-600/35 px-4 py-2 flex items-center justify-between gap-3 text-xs shrink-0">
+          <div className="flex items-center gap-2 text-red-800 dark:text-red-300 font-bold">
             <WifiOff className="w-4 h-4 shrink-0" />
             <span>
               {language === 'ar'
@@ -371,8 +371,8 @@ export const DesktopWindowChrome: React.FC<{ children: React.ReactNode }> = ({ c
 
       {/* Saved File Action Toast */}
       {exportNotice && (
-        <div className="fixed bottom-4 left-4 z-50 max-w-md bg-theme-surface border border-emerald-500/40 rounded-2xl shadow-2xl p-3.5 flex items-center gap-3 text-xs">
-          <CheckCircle className="w-5 h-5 text-emerald-400 shrink-0" />
+        <div className="fixed bottom-4 left-4 z-50 max-w-md bg-theme-surface border border-emerald-600/40 rounded-2xl shadow-2xl p-3.5 flex items-center gap-3 text-xs">
+          <CheckCircle className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0" />
           <div className="min-w-0 flex-1">
             <div className="font-bold text-theme-primary">{exportNotice.label}</div>
             <div className="text-[10.5px] text-theme-muted truncate font-mono">{exportNotice.filePath}</div>
@@ -381,7 +381,7 @@ export const DesktopWindowChrome: React.FC<{ children: React.ReactNode }> = ({ c
             <button
               type="button"
               onClick={() => void bridge.openPath(exportNotice.filePath)}
-              className="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 text-emerald-400 hover:bg-emerald-600/30 font-bold flex items-center gap-1"
+              className="px-2.5 py-1.5 rounded-lg bg-emerald-600/15 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-600/25 font-bold flex items-center gap-1"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               <span>{language === 'ar' ? 'فتح' : 'Open'}</span>
@@ -389,7 +389,7 @@ export const DesktopWindowChrome: React.FC<{ children: React.ReactNode }> = ({ c
             <button
               type="button"
               onClick={() => void bridge.revealInFolder(exportNotice.filePath)}
-              className="px-2.5 py-1.5 rounded-lg bg-theme-base border border-theme text-theme-primary hover:border-pmp-primary font-bold flex items-center gap-1"
+              className="px-2.5 py-1.5 rounded-lg bg-theme-base border border-theme text-theme-primary hover:border-red-600 font-bold flex items-center gap-1"
             >
               <FolderOpen className="w-3.5 h-3.5" />
               <span>{language === 'ar' ? 'المجلد' : 'Folder'}</span>

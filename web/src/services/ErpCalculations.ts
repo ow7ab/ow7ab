@@ -966,13 +966,20 @@ export function computeColorWeightStockRows(
 
   const weightProds = uniqueProducts.filter((p) => matchesSelectedWeight(p.packageWeight));
 
-  const distinctColors = Array.from(
-    new Set(
-      (weightProds.length > 0 ? weightProds : uniqueProducts)
-        .map((p) => String(p.paintColor || p.name || '').trim())
-        .filter(Boolean)
-    )
-  );
+  const colorMap = new Map<string, string>();
+  for (const p of weightProds.length > 0 ? weightProds : uniqueProducts) {
+    const rawColor = String(p.paintColor || p.name || '').trim();
+    if (!rawColor) continue;
+    const normKey = normalizeArabicText(rawColor);
+    const existing = colorMap.get(normKey);
+    if (!existing) {
+      colorMap.set(normKey, rawColor);
+    } else if (!/[أإآ]/.test(existing) && /[أإآ]/.test(rawColor)) {
+      // Prefer canonical hamza spelling (e.g. أزرق over ازرق)
+      colorMap.set(normKey, rawColor);
+    }
+  }
+  const distinctColors = Array.from(colorMap.values());
 
   return distinctColors.map((colorName) => {
     const matchingProducts = uniqueProducts.filter(

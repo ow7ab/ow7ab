@@ -459,7 +459,7 @@ class IdempotencyGuardPhase5Test {
     @Test
     fun `version bumped to 21 and shared idempotency files exist across Android, Web, Desktop, and Rules`() {
         val rootDir = listOf(File("."), File("..")).first { File(it, "settings.gradle.kts").exists() }
-        assertTrue(BuildConfig.VERSION_CODE >= 21)
+        assertTrue(BuildConfig.VERSION_CODE >= 22)
         assertTrue(BuildConfig.VERSION_NAME.isNotBlank())
         assertTrue(File(rootDir, "app/src/main/java/com/example/util/IdempotencyProtectionSystem.kt").exists())
         assertTrue(File(rootDir, "web/src/services/IdempotencyService.ts").exists())

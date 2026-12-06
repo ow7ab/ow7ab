@@ -248,9 +248,9 @@ export const ModulesShowcase: React.FC = () => {
           style={{
             padding: '8px 18px',
             borderRadius: '999px',
-            border: '1px solid var(--border-subtle)',
+            border: activeFilter === 'all' ? '1px solid var(--pmp-red)' : '1px solid var(--border-subtle)',
             background: activeFilter === 'all' ? 'var(--pmp-red)' : 'var(--surface-elevated)',
-            color: '#FFFFFF',
+            color: activeFilter === 'all' ? '#FFFFFF' : 'var(--text-primary)',
             fontWeight: 700,
             fontSize: '13px',
             cursor: 'pointer'
@@ -264,9 +264,9 @@ export const ModulesShowcase: React.FC = () => {
           style={{
             padding: '8px 18px',
             borderRadius: '999px',
-            border: '1px solid var(--border-subtle)',
+            border: activeFilter === 'production' ? '1px solid var(--pmp-red)' : '1px solid var(--border-subtle)',
             background: activeFilter === 'production' ? 'var(--pmp-red)' : 'var(--surface-elevated)',
-            color: '#FFFFFF',
+            color: activeFilter === 'production' ? '#FFFFFF' : 'var(--text-primary)',
             fontWeight: 700,
             fontSize: '13px',
             cursor: 'pointer'
@@ -280,9 +280,9 @@ export const ModulesShowcase: React.FC = () => {
           style={{
             padding: '8px 18px',
             borderRadius: '999px',
-            border: '1px solid var(--border-subtle)',
+            border: activeFilter === 'commercial' ? '1px solid var(--pmp-red)' : '1px solid var(--border-subtle)',
             background: activeFilter === 'commercial' ? 'var(--pmp-red)' : 'var(--surface-elevated)',
-            color: '#FFFFFF',
+            color: activeFilter === 'commercial' ? '#FFFFFF' : 'var(--text-primary)',
             fontWeight: 700,
             fontSize: '13px',
             cursor: 'pointer'
@@ -296,9 +296,9 @@ export const ModulesShowcase: React.FC = () => {
           style={{
             padding: '8px 18px',
             borderRadius: '999px',
-            border: '1px solid var(--border-subtle)',
+            border: activeFilter === 'admin' ? '1px solid var(--pmp-red)' : '1px solid var(--border-subtle)',
             background: activeFilter === 'admin' ? 'var(--pmp-red)' : 'var(--surface-elevated)',
-            color: '#FFFFFF',
+            color: activeFilter === 'admin' ? '#FFFFFF' : 'var(--text-primary)',
             fontWeight: 700,
             fontSize: '13px',
             cursor: 'pointer'

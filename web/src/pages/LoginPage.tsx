@@ -659,10 +659,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               download={latestRelease?.assetFileName || APP_VERSION_CONTRACT.RELEASE_ASSET_NAME}
               onClick={handleDownloadAndroidApp}
               data-testid="login-download-android-btn"
-              className="w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/40 text-theme-primary transition-all shadow-md min-h-[54px] group"
+              className="w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-xl bg-emerald-600/12 hover:bg-emerald-600/20 border border-emerald-600/40 text-theme-primary transition-all shadow-sm min-h-[54px] group"
             >
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center shrink-0">
+                <div className="w-10 h-10 rounded-xl bg-emerald-600/15 border border-emerald-600/40 text-emerald-800 dark:text-emerald-300 flex items-center justify-center shrink-0">
                   <Download className="w-5 h-5 group-hover:translate-y-0.5 transition-transform" />
                 </div>
                 <div className="text-start min-w-0">
@@ -671,22 +671,22 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                       ? 'تنزيل تطبيق الأندرويد مباشرة'
                       : 'Direct Download Android App'}
                   </span>
-                  <span className="text-[11px] text-emerald-400 font-bold block truncate">
+                  <span className="text-[11px] text-emerald-800 dark:text-emerald-300 font-bold block truncate">
                     {versionMetaLabel}
                   </span>
                 </div>
               </div>
-              <Smartphone className="w-5 h-5 text-emerald-400 shrink-0" />
+              <Smartphone className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0" />
             </a>
 
             <a
               href={APP_VERSION_CONTRACT.GITHUB_LATEST_WINDOWS_URL}
               download={APP_VERSION_CONTRACT.WINDOWS_INSTALLER_FILENAME}
               data-testid="login-download-windows-btn"
-              className="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-sky-600/15 hover:bg-sky-600/25 border border-sky-500/40 text-theme-primary transition-all shadow-md min-h-[52px] group"
+              className="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-sky-600/12 hover:bg-sky-600/20 border border-sky-600/40 text-theme-primary transition-all shadow-sm min-h-[52px] group"
             >
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-sky-500/20 border border-sky-500/40 text-sky-400 flex items-center justify-center shrink-0">
+                <div className="w-10 h-10 rounded-xl bg-sky-600/15 border border-sky-600/40 text-sky-800 dark:text-sky-300 flex items-center justify-center shrink-0">
                   <Download className="w-5 h-5 group-hover:translate-y-0.5 transition-transform" />
                 </div>
                 <div className="text-start min-w-0">
@@ -695,7 +695,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                       ? 'تنزيل برنامج الكمبيوتر Windows x64'
                       : 'Download Windows x64 Desktop'}
                   </span>
-                  <span className="text-[11px] text-sky-400 font-bold block truncate">
+                  <span className="text-[11px] text-sky-800 dark:text-sky-300 font-bold block truncate">
                     {`v${APP_VERSION_CONTRACT.WINDOWS_VERSION_NAME} • Windows Setup (.exe)`}
                   </span>
                 </div>
@@ -703,7 +703,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             </a>
 
             {downloadNotice && (
-              <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-400 flex items-start gap-2 leading-relaxed">
+              <div className="p-2.5 rounded-xl bg-amber-500/12 border border-amber-600/35 text-[11px] text-amber-900 dark:text-amber-300 font-semibold flex items-start gap-2 leading-relaxed">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>{downloadNotice}</span>
               </div>

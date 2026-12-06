@@ -66,12 +66,12 @@ export const DownloadPage: React.FC<DownloadPageProps> = ({
             </span>
           </button>
 
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 text-xs font-bold">
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-600/12 border border-emerald-600/35 text-emerald-800 dark:text-emerald-300 text-xs font-bold">
             <ShieldCheck className="w-4 h-4 shrink-0" />
             <span>
               {language === 'ar'
-                ? 'بوابة التحميل المباشر الرسمية — النسخة المعتمدة لأجهزة أندرويد'
-                : 'Official Direct Download Portal — Verified Android Release'}
+                ? 'بوابة التحميل المباشر الرسمية — النسخة المعتمدة لأجهزة أندرويد وسطح المكتب'
+                : 'Official Direct Download Portal — Verified Android & Desktop Release'}
             </span>
           </div>
         </div>

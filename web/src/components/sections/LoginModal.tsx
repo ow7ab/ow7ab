@@ -475,36 +475,36 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           <a
             href={latestRelease?.downloadUrl || APP_VERSION_CONTRACT.GITHUB_LATEST_APK_URL}
             download={latestRelease?.assetFileName || APP_VERSION_CONTRACT.RELEASE_ASSET_NAME}
-            className="w-full flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/40 transition-all"
+            className="w-full flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-emerald-600/12 hover:bg-emerald-600/20 border border-emerald-600/40 transition-all"
           >
             <div className="flex items-center gap-2.5 min-w-0">
-              <Download className="w-4 h-4 text-emerald-400 shrink-0" />
+              <Download className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
               <div className="text-start min-w-0">
                 <span className="text-xs font-extrabold text-theme-primary block truncate">
                   {language === 'ar' ? 'تنزيل تطبيق الأندرويد مباشرة' : 'Direct Download Android App'}
                 </span>
-                <span className="text-[10px] text-emerald-400 font-semibold block truncate">
+                <span className="text-[10px] text-emerald-800 dark:text-emerald-300 font-bold block truncate">
                   {latestRelease
                     ? `${latestRelease.versionName} • ${latestRelease.fileSizeMb} MB`
                     : language === 'ar' ? 'تحميل مباشر' : 'Direct Download'}
                 </span>
               </div>
             </div>
-            <Smartphone className="w-4 h-4 text-emerald-400 shrink-0" />
+            <Smartphone className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
           </a>
 
           <a
             href={APP_VERSION_CONTRACT.GITHUB_LATEST_WINDOWS_URL}
             download={APP_VERSION_CONTRACT.WINDOWS_INSTALLER_FILENAME}
-            className="w-full flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-sky-600/15 hover:bg-sky-600/25 border border-sky-500/40 transition-all"
+            className="w-full flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-sky-600/12 hover:bg-sky-600/20 border border-sky-600/40 transition-all"
           >
             <div className="flex items-center gap-2.5 min-w-0">
-              <Download className="w-4 h-4 text-sky-400 shrink-0" />
+              <Download className="w-4 h-4 text-sky-700 dark:text-sky-400 shrink-0" />
               <div className="text-start min-w-0">
                 <span className="text-xs font-extrabold text-theme-primary block truncate">
                   {language === 'ar' ? 'تنزيل برنامج الكمبيوتر (Windows x64)' : 'Download Windows Desktop (.exe)'}
                 </span>
-                <span className="text-[10px] text-sky-400 font-semibold block truncate">
+                <span className="text-[10px] text-sky-800 dark:text-sky-300 font-bold block truncate">
                   {`v${APP_VERSION_CONTRACT.WINDOWS_VERSION_NAME} • Windows Setup .exe`}
                 </span>
               </div>

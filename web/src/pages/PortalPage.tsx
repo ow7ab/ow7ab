@@ -296,14 +296,23 @@ export const PortalPage: React.FC<PortalPageProps> = ({
     }
   };
 
+  type NavGroup = 'workspace' | 'commercial' | 'production' | 'admin';
+  const navGroupLabels: Record<NavGroup, { ar: string; en: string }> = {
+    workspace: { ar: 'مساحة العمل والمتابعة', en: 'Workspace & KPIs' },
+    commercial: { ar: 'العمليات المالية والتجارية', en: 'Finance & Commercial' },
+    production: { ar: 'الإنتاج والمخازن والجودة', en: 'Inventory & Factory' },
+    admin: { ar: 'الإدارة والتقارير والنظام', en: 'Admin & System' }
+  };
+
   /**
-   * EXACT 11 Android Navigation Tabs matching `enum class PmpScreen` and `resolveAllowedScreens()` in `MainActivity.kt`
+   * EXACT Android Navigation Tabs matching `enum class PmpScreen` and `resolveAllowedScreens()` in `MainActivity.kt`
    */
-  const navMenuItems: { id: PmpScreenRoute; labelAr: string; labelEn: string; icon: React.ReactNode; visible: boolean }[] = [
-    { id: 'MY_WORKSPACE', labelAr: 'مكتبي (مساحة عملي)', labelEn: 'My Workspace', icon: <Briefcase className="w-4 h-4" />, visible: true },
-    { id: 'DASHBOARD', labelAr: 'الرئيسية', labelEn: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" />, visible: true },
+  const navMenuItems: { id: PmpScreenRoute; group: NavGroup; labelAr: string; labelEn: string; icon: React.ReactNode; visible: boolean }[] = [
+    { id: 'MY_WORKSPACE', group: 'workspace', labelAr: 'مكتبي (مساحة عملي)', labelEn: 'My Workspace', icon: <Briefcase className="w-4 h-4" />, visible: true },
+    { id: 'DASHBOARD', group: 'workspace', labelAr: 'الرئيسية', labelEn: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" />, visible: true },
     {
       id: 'OPERATIONS',
+      group: 'workspace',
       labelAr: 'التشغيل والمتابعة',
       labelEn: 'Operations & KPIs',
       icon: <ClipboardList className="w-4 h-4" />,
@@ -311,13 +320,23 @@ export const PortalPage: React.FC<PortalPageProps> = ({
     },
     {
       id: 'TREASURY',
+      group: 'commercial',
       labelAr: 'الخزن',
       labelEn: 'Treasury',
       icon: <Coins className="w-4 h-4" />,
       visible: canAccessModule('الخزن') || canAccessModule('التحويلات') || canAccessModule('المحاسبة')
     },
     {
+      id: 'SALES',
+      group: 'commercial',
+      labelAr: 'المبيعات',
+      labelEn: 'Sales',
+      icon: <Receipt className="w-4 h-4" />,
+      visible: canAccessModule('المبيعات') || canAccessModule('العملاء') || canAccessModule('المحاسبة')
+    },
+    {
       id: 'PURCHASES',
+      group: 'commercial',
       labelAr: 'المشتريات',
       labelEn: 'Purchases',
       icon: <ShoppingCart className="w-4 h-4" />,
@@ -329,14 +348,16 @@ export const PortalPage: React.FC<PortalPageProps> = ({
         hasSystemManagerAccess
     },
     {
-      id: 'SALES',
-      labelAr: 'المبيعات',
-      labelEn: 'Sales',
-      icon: <Receipt className="w-4 h-4" />,
-      visible: canAccessModule('المبيعات') || canAccessModule('العملاء') || canAccessModule('المحاسبة')
+      id: 'POSTER',
+      group: 'commercial',
+      labelAr: 'الأسعار',
+      labelEn: 'Poster Prices',
+      icon: <Tag className="w-4 h-4" />,
+      visible: canAccessModule('الأسعار')
     },
     {
       id: 'INVENTORY',
+      group: 'production',
       labelAr: 'المخازن',
       labelEn: 'Inventory',
       icon: <Warehouse className="w-4 h-4" />,
@@ -344,6 +365,7 @@ export const PortalPage: React.FC<PortalPageProps> = ({
     },
     {
       id: 'FACTORY',
+      group: 'production',
       labelAr: 'المصنع',
       labelEn: 'Factory',
       icon: <Factory className="w-4 h-4" />,
@@ -355,6 +377,7 @@ export const PortalPage: React.FC<PortalPageProps> = ({
     },
     {
       id: 'CHEMISTRY_LAB',
+      group: 'production',
       labelAr: 'المختبر الكيميائي',
       labelEn: 'Chemistry Lab',
       icon: <FlaskConical className="w-4 h-4" />,
@@ -362,20 +385,15 @@ export const PortalPage: React.FC<PortalPageProps> = ({
     },
     {
       id: 'USERS',
+      group: 'admin',
       labelAr: 'المستخدمين',
       labelEn: 'Users & Permissions',
       icon: <Users className="w-4 h-4" />,
       visible: isSuperAdmin
     },
     {
-      id: 'POSTER',
-      labelAr: 'الأسعار',
-      labelEn: 'Poster Prices',
-      icon: <Tag className="w-4 h-4" />,
-      visible: canAccessModule('الأسعار')
-    },
-    {
       id: 'REPORTS',
+      group: 'admin',
       labelAr: 'التقارير',
       labelEn: 'Reports',
       icon: <BarChart3 className="w-4 h-4" />,
@@ -383,6 +401,7 @@ export const PortalPage: React.FC<PortalPageProps> = ({
     },
     {
       id: 'SETTINGS',
+      group: 'admin',
       labelAr: 'الإعدادات',
       labelEn: 'Settings',
       icon: <Settings className="w-4 h-4" />,
@@ -479,12 +498,12 @@ export const PortalPage: React.FC<PortalPageProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-theme-base text-theme-primary flex flex-col selection:bg-pmp-primary selection:text-white">
+    <div className="min-h-screen md:min-h-0 pmp-portal-shell bg-theme-base text-theme-primary flex flex-col selection:bg-pmp-primary selection:text-white">
       {/* Top Main Navbar — Clean, Responsive, Zero Overlap */}
-      <header className="sticky top-0 z-40 bg-theme-surface/95 backdrop-blur-md border-b border-theme px-3 sm:px-6 py-2.5">
-        <div className="max-w-7xl mx-auto flex items-center justify-between gap-2 sm:gap-4">
+      <header className="sticky top-0 z-40 shrink-0 bg-theme-surface/95 backdrop-blur-md border-b border-theme px-3 sm:px-5 py-2">
+        <div className="max-w-[1600px] mx-auto flex items-center justify-between gap-2 sm:gap-3">
           {/* Brand + Drawer Toggle */}
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setMobileDrawerOpen(true)}
@@ -497,7 +516,7 @@ export const PortalPage: React.FC<PortalPageProps> = ({
             <button
               type="button"
               onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
-              className="hidden md:flex p-2 rounded-lg bg-theme-base border border-theme hover:border-pmp-primary transition-all text-xs shrink-0"
+              className="hidden md:flex p-2 rounded-lg bg-theme-base border border-theme text-theme-primary hover:border-pmp-primary transition-all text-xs shrink-0"
               title={language === 'ar' ? 'طي / فتح القائمة الجانبية' : 'Toggle Sidebar'}
             >
               {language === 'ar' ? (
@@ -517,29 +536,27 @@ export const PortalPage: React.FC<PortalPageProps> = ({
                 <span className="text-xs sm:text-sm font-black text-theme-primary block truncate">
                   PMP PAINTS ERP
                 </span>
-                <span className="text-[10px] text-pmp-primary font-bold block truncate">
-                  {language === 'ar'
-                    ? `${userProfile.role} • ${userProfile.branch}`
-                    : `${userProfile.role} • ${userProfile.branch}`}
+                <span className="text-[10px] text-red-700 dark:text-red-400 font-bold block truncate">
+                  {`${userProfile.role} • ${userProfile.branch}`}
                 </span>
               </div>
             </div>
           </div>
 
           {/* Center Status Pill (Desktop only, read-only authentic user context) */}
-          <div className="hidden lg:flex items-center gap-2.5 bg-theme-base border border-theme px-3 py-1.5 rounded-xl text-[11px]">
-            <span className={`w-2 h-2 rounded-full shrink-0 ${isNetworkOnline ? 'bg-emerald-500' : 'bg-red-500 animate-pulse'}`} />
+          <div className="hidden lg:flex items-center gap-2 bg-theme-base border border-theme px-3 py-1.5 rounded-xl text-[11px] shrink-0">
+            <span className={`w-2 h-2 rounded-full shrink-0 ${isNetworkOnline ? 'bg-emerald-600 dark:bg-emerald-400' : 'bg-red-600 animate-pulse'}`} />
             <span className="font-bold text-theme-primary">{userProfile.fullName}</span>
             <span className="text-theme-muted">|</span>
-            <span className={`font-bold ${isNetworkOnline ? 'text-emerald-400' : 'text-red-400'}`}>
+            <span className={`font-bold ${isNetworkOnline ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-700 dark:text-red-400'}`}>
               {isNetworkOnline
                 ? language === 'ar' ? 'متصل ومحدث لحظياً' : 'Live Sync'
                 : language === 'ar' ? 'غير متصل — وضع المعاينة' : 'Offline Read-Only'}
             </span>
           </div>
 
-          {/* Right Toolbar */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Action Toolbar — Organized by Function Group */}
+          <div className="flex items-center gap-1.5 shrink-0">
             {pendingOpsCount > 0 && (
               <button
                 type="button"
@@ -547,135 +564,162 @@ export const PortalPage: React.FC<PortalPageProps> = ({
                   setReportsInitialTab('متابعة العمليات');
                   navigateToTab('REPORTS');
                 }}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25 text-xs min-h-[38px] font-bold"
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-amber-500/15 border border-amber-600/40 text-amber-900 dark:text-amber-300 hover:bg-amber-500/25 text-xs min-h-[38px] font-bold"
                 title="توجد عمليات بانتظار تأكيد الخادم - لا تعِد إدخالها"
               >
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                 <span>{pendingOpsCount} معلقة</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setIsSearchOpen(true)}
-              className="p-2 sm:px-2.5 sm:py-1.5 rounded-xl bg-theme-base border border-theme text-theme-secondary hover:text-theme-primary text-xs flex items-center gap-1.5 min-h-[38px]"
-              title={language === 'ar' ? 'البحث الشامل' : 'Global Search'}
-            >
-              <Search className="w-4 h-4 text-pmp-primary" />
-              <span className="hidden md:inline font-bold">{language === 'ar' ? 'بحث' : 'Search'}</span>
-            </button>
 
-            {onNavigateRoute && (
+            {/* Quick Navigation Group */}
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => onNavigateRoute('/download')}
-                className="hidden sm:flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-600/15 border border-emerald-500/30 text-emerald-400 hover:bg-emerald-600/25 text-xs min-h-[38px]"
-                title={language === 'ar' ? 'تحميل تطبيق Android' : 'Download Android APK'}
+                onClick={() => setIsSearchOpen(true)}
+                className="p-2 sm:px-2.5 sm:py-1.5 rounded-xl bg-theme-base border border-theme text-theme-primary hover:border-pmp-primary/60 text-xs flex items-center gap-1.5 min-h-[38px]"
+                title={language === 'ar' ? 'البحث الشامل' : 'Global Search'}
               >
-                <Download className="w-3.5 h-3.5" />
-                <span className="hidden lg:inline font-bold">{language === 'ar' ? 'تطبيق Android' : 'Android App'}</span>
+                <Search className="w-4 h-4 text-red-600 dark:text-red-400" />
+                <span className="hidden md:inline font-bold">{language === 'ar' ? 'بحث' : 'Search'}</span>
               </button>
-            )}
 
-            <button
-              type="button"
-              onClick={onBackToWebsite}
-              className="hidden sm:flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-theme-base border border-theme text-theme-secondary hover:text-theme-primary text-xs min-h-[38px]"
-              title={language === 'ar' ? 'الموقع العام وتحميل APK' : 'Public Site & APK'}
-            >
-              <Globe className="w-3.5 h-3.5 text-pmp-cyan" />
-              <span className="hidden lg:inline font-bold">{language === 'ar' ? 'الموقع العام' : 'Public Site'}</span>
-            </button>
+              {onNavigateRoute && (
+                <button
+                  type="button"
+                  onClick={() => onNavigateRoute('/download')}
+                  className="hidden sm:flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-600/12 border border-emerald-600/35 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-600/20 text-xs min-h-[38px] font-bold"
+                  title={language === 'ar' ? 'تحميل تطبيق Android' : 'Download Android APK'}
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span className="hidden lg:inline">{language === 'ar' ? 'تطبيق Android' : 'Android App'}</span>
+                </button>
+              )}
 
-            <button
-              type="button"
-              onClick={toggleLanguage}
-              className="px-2.5 py-1.5 rounded-xl bg-theme-base border border-theme text-theme-secondary hover:text-theme-primary text-xs font-bold min-h-[38px]"
-            >
-              {language === 'ar' ? 'EN' : 'عربي'}
-            </button>
+              <button
+                type="button"
+                onClick={onBackToWebsite}
+                className="hidden sm:flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-theme-base border border-theme text-theme-primary hover:border-cyan-600/50 text-xs min-h-[38px] font-bold"
+                title={language === 'ar' ? 'الموقع العام وتحميل APK' : 'Public Site & APK'}
+              >
+                <Globe className="w-3.5 h-3.5 text-cyan-700 dark:text-cyan-400" />
+                <span className="hidden lg:inline">{language === 'ar' ? 'الموقع العام' : 'Public Site'}</span>
+              </button>
+            </div>
 
-            <button
-              type="button"
-              onClick={toggleTheme}
-              className="p-2 rounded-xl bg-theme-base border border-theme text-theme-secondary hover:text-theme-primary min-h-[38px] min-w-[38px] flex items-center justify-center"
-              title={language === 'ar' ? 'تبديل المظهر' : 'Toggle Theme'}
-            >
-              {theme === 'true-black' ? <Sun className="w-4 h-4 text-pmp-warning" /> : <Moon className="w-4 h-4" />}
-            </button>
+            <span className="hidden sm:block h-5 w-px bg-[var(--border-subtle)] mx-0.5" aria-hidden="true" />
 
-            <button
-              type="button"
-              onClick={() => {
-                setSwitchError(null);
-                setSwitchSuccess(null);
-                setIsAccountSwitchOpen(true);
-              }}
-              data-testid="portal-switch-account-btn"
-              className="p-2 sm:px-2.5 sm:py-1.5 rounded-xl bg-theme-base border border-theme text-theme-secondary hover:text-theme-primary hover:border-pmp-primary/50 text-xs flex items-center gap-1.5 min-h-[38px]"
-              title={language === 'ar' ? 'تبديل الحساب وإدارة الجلسات' : 'Switch Account & Sessions'}
-            >
-              <ArrowLeftRight className="w-4 h-4 text-pmp-primary" />
-              <span className="hidden lg:inline font-bold">{language === 'ar' ? 'تبديل الحساب' : 'Switch'}</span>
-            </button>
+            {/* Display Controls Group */}
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={toggleLanguage}
+                className="px-2.5 py-1.5 rounded-xl bg-theme-base border border-theme text-theme-primary hover:border-pmp-primary/50 text-xs font-bold min-h-[38px]"
+              >
+                {language === 'ar' ? 'EN' : 'عربي'}
+              </button>
 
-            <button
-              type="button"
-              onClick={handleSignOut}
-              data-testid="portal-signout-btn"
-              className="p-2 sm:px-3 sm:py-1.5 rounded-xl bg-red-500/10 border border-red-500/30 text-red-500 hover:bg-red-500/20 text-xs flex items-center gap-1.5 min-h-[38px]"
-              title={language === 'ar' ? 'تسجيل الخروج' : 'Sign Out'}
-            >
-              <LogOut className="w-4 h-4" />
-              <span className="hidden sm:inline font-bold">{language === 'ar' ? 'خروج' : 'Exit'}</span>
-            </button>
+              <button
+                type="button"
+                onClick={toggleTheme}
+                className="p-2 rounded-xl bg-theme-base border border-theme text-theme-primary hover:border-pmp-primary/50 min-h-[38px] min-w-[38px] flex items-center justify-center"
+                title={language === 'ar' ? 'تبديل المظهر' : 'Toggle Theme'}
+              >
+                {theme === 'true-black' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-700" />}
+              </button>
+            </div>
+
+            <span className="hidden sm:block h-5 w-px bg-[var(--border-subtle)] mx-0.5" aria-hidden="true" />
+
+            {/* Session Controls Group */}
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setSwitchError(null);
+                  setSwitchSuccess(null);
+                  setIsAccountSwitchOpen(true);
+                }}
+                data-testid="portal-switch-account-btn"
+                className="p-2 sm:px-2.5 sm:py-1.5 rounded-xl bg-theme-base border border-theme text-theme-primary hover:border-pmp-primary/50 text-xs flex items-center gap-1.5 min-h-[38px] font-bold"
+                title={language === 'ar' ? 'تبديل الحساب وإدارة الجلسات' : 'Switch Account & Sessions'}
+              >
+                <ArrowLeftRight className="w-4 h-4 text-red-600 dark:text-red-400" />
+                <span className="hidden lg:inline">{language === 'ar' ? 'تبديل الحساب' : 'Switch'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSignOut}
+                data-testid="portal-signout-btn"
+                className="p-2 sm:px-3 sm:py-1.5 rounded-xl bg-red-600/12 border border-red-600/35 text-red-700 dark:text-red-400 hover:bg-red-600/20 text-xs flex items-center gap-1.5 min-h-[38px] font-bold"
+                title={language === 'ar' ? 'تسجيل الخروج' : 'Sign Out'}
+              >
+                <LogOut className="w-4 h-4" />
+                <span className="hidden sm:inline">{language === 'ar' ? 'خروج' : 'Exit'}</span>
+              </button>
+            </div>
           </div>
         </div>
       </header>
 
       {/* Main Workspace */}
-      <div className="flex-1 flex overflow-hidden">
-        {/* Desktop Collapsible Sidebar (EXACT 11 ANDROID TABS) */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        {/* Desktop Collapsible Sidebar (Grouped & Fully Visible at Full Viewport Height) */}
         <aside
-          className={`hidden md:flex border-l border-theme bg-theme-surface/70 backdrop-blur-md transition-all duration-300 flex-col justify-between shrink-0 ${
+          className={`hidden md:flex border-l border-theme bg-theme-surface/90 backdrop-blur-md transition-all duration-300 flex-col justify-between shrink-0 min-h-0 ${
             sidebarCollapsed ? 'w-16' : 'w-60'
           }`}
         >
-          <div className="p-2 space-y-1 overflow-y-auto">
-            {navMenuItems
-              .filter((item) => item.visible)
-              .map((item) => {
-                const isActive = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => navigateToTab(item.id)}
-                    className={`w-full flex items-center gap-3 p-2.5 rounded-xl text-xs font-bold transition-all text-right min-h-[42px] ${
-                      isActive
-                        ? 'bg-pmp-primary text-white shadow-md'
-                        : 'text-theme-secondary hover:bg-theme-base hover:text-theme-primary'
-                    }`}
-                    title={language === 'ar' ? item.labelAr : item.labelEn}
-                  >
-                    <span className="shrink-0">{item.icon}</span>
-                    {!sidebarCollapsed && (
-                      <span className="truncate">{language === 'ar' ? item.labelAr : item.labelEn}</span>
-                    )}
-                  </button>
-                );
-              })}
-          </div>
+          <nav className="flex-1 min-h-0 p-2 space-y-2.5 overflow-y-auto" aria-label={language === 'ar' ? 'القائمة الرئيسية' : 'Main Sidebar'}>
+            {(['workspace', 'commercial', 'production', 'admin'] as NavGroup[]).map((groupKey) => {
+              const groupItems = navMenuItems.filter((item) => item.visible && item.group === groupKey);
+              if (groupItems.length === 0) return null;
+              return (
+                <div key={groupKey} className="space-y-0.5">
+                  {!sidebarCollapsed && (
+                    <div className="px-2.5 pt-1.5 pb-1 text-[10px] font-extrabold text-theme-muted uppercase tracking-wide">
+                      {language === 'ar' ? navGroupLabels[groupKey].ar : navGroupLabels[groupKey].en}
+                    </div>
+                  )}
+                  {groupItems.map((item) => {
+                    const isActive = activeTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => navigateToTab(item.id)}
+                        className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-xl text-xs font-bold transition-all text-right min-h-[38px] ${
+                          isActive
+                            ? 'bg-red-600 text-white shadow-md shadow-red-600/20'
+                            : 'text-theme-secondary hover:bg-theme-elevated hover:text-theme-primary'
+                        }`}
+                        title={language === 'ar' ? item.labelAr : item.labelEn}
+                      >
+                        <span className="shrink-0">{item.icon}</span>
+                        {!sidebarCollapsed && (
+                          <span className="truncate">{language === 'ar' ? item.labelAr : item.labelEn}</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </nav>
 
           {!sidebarCollapsed && (
-            <div className="p-3 border-t border-theme text-[10px] text-theme-muted space-y-1">
+            <div className="p-3 border-t border-theme text-[10.5px] text-theme-muted space-y-1 shrink-0 bg-theme-surface">
               <div className="flex justify-between items-center gap-1">
                 <span>المستخدم:</span>
                 <span className="text-theme-primary font-bold truncate max-w-[115px]">{userProfile.fullName}</span>
               </div>
               <div className="flex justify-between items-center gap-1">
                 <span>الحالة:</span>
-                <span className="text-emerald-400 font-bold truncate max-w-[125px]">
-                  {language === 'ar' ? 'متصل ومحدث لحظياً' : 'Connected'}
+                <span className={`font-bold truncate max-w-[125px] ${isNetworkOnline ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-700 dark:text-red-400'}`}>
+                  {isNetworkOnline
+                    ? language === 'ar' ? 'متصل ومحدث لحظياً' : 'Connected'
+                    : language === 'ar' ? 'غير متصل' : 'Offline'}
                 </span>
               </div>
               <div className="flex justify-between items-center gap-1">
@@ -704,7 +748,7 @@ export const PortalPage: React.FC<PortalPageProps> = ({
                       <span className="font-black text-xs text-theme-primary block truncate">
                         {userProfile.fullName}
                       </span>
-                      <span className="text-[10px] text-pmp-primary font-bold block truncate">
+                      <span className="text-[10px] text-red-700 dark:text-red-400 font-bold block truncate">
                         {userProfile.role} • {userProfile.branch}
                       </span>
                     </div>
@@ -712,40 +756,49 @@ export const PortalPage: React.FC<PortalPageProps> = ({
                   <button
                     type="button"
                     onClick={() => setMobileDrawerOpen(false)}
-                    className="p-1.5 rounded-lg bg-theme-base border border-theme text-theme-secondary shrink-0"
+                    className="p-1.5 rounded-lg bg-theme-base border border-theme text-theme-primary shrink-0"
                   >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
 
-                {/* Nav Items */}
-                <div className="space-y-1">
-                  {navMenuItems
-                    .filter((item) => item.visible)
-                    .map((item) => {
-                      const isActive = activeTab === item.id;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => navigateToTab(item.id)}
-                          className={`w-full flex items-center gap-3 p-2.5 rounded-xl text-xs font-bold transition-all text-right min-h-[44px] ${
-                            isActive
-                              ? 'bg-pmp-primary text-white shadow-md'
-                              : 'text-theme-secondary hover:bg-theme-base hover:text-theme-primary'
-                          }`}
-                        >
-                          <span className="shrink-0">{item.icon}</span>
-                          <span className="truncate">{language === 'ar' ? item.labelAr : item.labelEn}</span>
-                        </button>
-                      );
-                    })}
+                {/* Grouped Nav Items */}
+                <div className="space-y-3">
+                  {(['workspace', 'commercial', 'production', 'admin'] as NavGroup[]).map((groupKey) => {
+                    const groupItems = navMenuItems.filter((item) => item.visible && item.group === groupKey);
+                    if (groupItems.length === 0) return null;
+                    return (
+                      <div key={`mob_${groupKey}`} className="space-y-1">
+                        <div className="px-2 text-[10px] font-extrabold text-theme-muted uppercase tracking-wide">
+                          {language === 'ar' ? navGroupLabels[groupKey].ar : navGroupLabels[groupKey].en}
+                        </div>
+                        {groupItems.map((item) => {
+                          const isActive = activeTab === item.id;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => navigateToTab(item.id)}
+                              className={`w-full flex items-center gap-3 p-2.5 rounded-xl text-xs font-bold transition-all text-right min-h-[42px] ${
+                                isActive
+                                  ? 'bg-red-600 text-white shadow-md'
+                                  : 'text-theme-secondary hover:bg-theme-elevated hover:text-theme-primary'
+                              }`}
+                            >
+                              <span className="shrink-0">{item.icon}</span>
+                              <span className="truncate">{language === 'ar' ? item.labelAr : item.labelEn}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
               {/* Drawer Footer Actions */}
               <div className="pt-4 border-t border-theme space-y-2">
-                <div className="text-[10px] text-emerald-400 font-bold text-center pb-1">
+                <div className="text-[10.5px] text-emerald-700 dark:text-emerald-400 font-bold text-center pb-1">
                   {language === 'ar' ? 'متصل ومحدث لحظياً' : 'Live Connected'}
                 </div>
                 {onNavigateRoute && (
@@ -755,7 +808,7 @@ export const PortalPage: React.FC<PortalPageProps> = ({
                       onNavigateRoute('/download');
                       setMobileDrawerOpen(false);
                     }}
-                    className="w-full py-2.5 px-3 rounded-xl bg-emerald-600/15 border border-emerald-500/30 text-xs font-bold text-emerald-400 flex items-center justify-center gap-2"
+                    className="w-full py-2.5 px-3 rounded-xl bg-emerald-600/12 border border-emerald-600/35 text-xs font-bold text-emerald-800 dark:text-emerald-300 flex items-center justify-center gap-2"
                   >
                     <Download className="w-4 h-4" />
                     <span>{language === 'ar' ? 'تحميل تطبيق Android' : 'Download Android APK'}</span>
@@ -769,7 +822,7 @@ export const PortalPage: React.FC<PortalPageProps> = ({
                   }}
                   className="w-full py-2.5 px-3 rounded-xl bg-theme-base border border-theme text-xs font-bold text-theme-primary flex items-center justify-center gap-2"
                 >
-                  <Globe className="w-4 h-4 text-pmp-cyan" />
+                  <Globe className="w-4 h-4 text-cyan-700 dark:text-cyan-400" />
                   <span>{language === 'ar' ? 'الموقع العام والتحميل' : 'Public Site'}</span>
                 </button>
 
@@ -783,14 +836,14 @@ export const PortalPage: React.FC<PortalPageProps> = ({
                   }}
                   className="w-full py-2.5 px-3 rounded-xl bg-theme-base border border-theme text-xs font-bold text-theme-primary flex items-center justify-center gap-2"
                 >
-                  <ArrowLeftRight className="w-4 h-4 text-pmp-primary" />
+                  <ArrowLeftRight className="w-4 h-4 text-red-600 dark:text-red-400" />
                   <span>{language === 'ar' ? 'تبديل الحساب والجلسات' : 'Switch Account & Sessions'}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleSignOut}
-                  className="w-full py-2.5 px-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs font-bold text-red-500 flex items-center justify-center gap-2"
+                  className="w-full py-2.5 px-3 rounded-xl bg-red-600/12 border border-red-600/35 text-xs font-bold text-red-700 dark:text-red-400 flex items-center justify-center gap-2"
                 >
                   <LogOut className="w-4 h-4" />
                   <span>{language === 'ar' ? 'تسجيل الخروج' : 'Sign Out'}</span>
@@ -800,16 +853,16 @@ export const PortalPage: React.FC<PortalPageProps> = ({
           </div>
           )}
 
-        {/* Main Content Workspace — EXACT 11 MODULE VIEWS */}
-        <main ref={mainScrollRef} className="flex-1 overflow-y-auto p-3 sm:p-6 lg:p-8 pb-24 md:pb-8 space-y-4 sm:space-y-6">
+        {/* Main Content Workspace — Independent Scroll Container */}
+        <main ref={mainScrollRef} className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-6 lg:p-8 pb-24 md:pb-8 space-y-4 sm:space-y-6">
           {/* Active Module Breadcrumb + Quick-Switch Recent Tabs + Security Shield Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl bg-theme-surface/85 border border-theme backdrop-blur-md">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl bg-theme-surface/90 border border-theme backdrop-blur-md">
             <div className="flex items-center gap-2.5 min-w-0">
               {(() => {
                 const currentMeta = navMenuItems.find((m) => m.id === activeTab);
                 return (
                   <>
-                    <span className="w-8 h-8 rounded-xl bg-pmp-primary/15 border border-pmp-primary/30 text-pmp-primary flex items-center justify-center shrink-0">
+                    <span className="w-8 h-8 rounded-xl bg-red-600/12 border border-red-600/30 text-red-700 dark:text-red-400 flex items-center justify-center shrink-0">
                       {currentMeta?.icon}
                     </span>
                     <div className="min-w-0">
@@ -828,7 +881,7 @@ export const PortalPage: React.FC<PortalPageProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full">
-              <span className="hidden lg:inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 text-[10px] font-bold shrink-0">
+              <span className="hidden lg:inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-600/12 border border-emerald-600/30 text-emerald-800 dark:text-emerald-300 text-[10.5px] font-bold shrink-0">
                 <ShieldCheck className="w-3.5 h-3.5" />
                 <span>{language === 'ar' ? 'حماية المعاملات المزدوجة نشطة' : 'Anti-Duplicate Guard Active'}</span>
               </span>
@@ -848,8 +901,8 @@ export const PortalPage: React.FC<PortalPageProps> = ({
                           onClick={() => navigateToTab(tabMeta.id)}
                           className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap flex items-center gap-1 min-h-[30px] ${
                             isCur
-                              ? 'bg-pmp-primary text-white shadow-sm'
-                              : 'bg-theme-base border border-theme text-theme-secondary hover:text-theme-primary hover:border-pmp-primary/40'
+                              ? 'bg-red-600 text-white shadow-sm'
+                              : 'bg-theme-base border border-theme text-theme-secondary hover:text-theme-primary hover:border-red-600/40'
                           }`}
                         >
                           {tabMeta.icon}
@@ -863,7 +916,7 @@ export const PortalPage: React.FC<PortalPageProps> = ({
           </div>
 
           {portalRoute === '/admin' && !canAccessAdminArea && (
-            <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-400 flex items-center gap-2 font-bold">
+            <div className="p-3.5 rounded-xl bg-amber-500/12 border border-amber-600/35 text-xs text-amber-900 dark:text-amber-300 flex items-center gap-2 font-bold">
               <AlertTriangle className="w-4 h-4 shrink-0" />
               <span>
                 {language === 'ar'
@@ -959,24 +1012,24 @@ export const PortalPage: React.FC<PortalPageProps> = ({
                 {userProfile.username} • {userProfile.role} • {userProfile.branch}
               </span>
             </div>
-            <span className="px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 font-mono text-[10px] font-bold">
+            <span className="px-2 py-1 rounded-lg bg-emerald-600/15 text-emerald-800 dark:text-emerald-300 font-mono text-[10px] font-bold">
               {currentDeviceId}
             </span>
           </div>
 
           <form onSubmit={handleAccountSwitchSubmit} className="space-y-3" data-testid="switch-account-form">
             <h4 className="font-bold text-theme-primary flex items-center gap-1.5">
-              <ArrowLeftRight className="w-4 h-4 text-pmp-primary" />
+              <ArrowLeftRight className="w-4 h-4 text-red-600 dark:text-red-400" />
               <span>{language === 'ar' ? 'التبديل السريع إلى حساب آخر' : 'Quick Switch to Another Account'}</span>
             </h4>
 
             {switchError && (
-              <div className="p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400">
+              <div className="p-2.5 rounded-lg bg-red-600/12 border border-red-600/35 text-red-700 dark:text-red-400 font-semibold">
                 {switchError}
               </div>
             )}
             {switchSuccess && (
-              <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-400">
+              <div className="p-2.5 rounded-lg bg-emerald-600/12 border border-emerald-600/35 text-emerald-800 dark:text-emerald-300 font-semibold">
                 {switchSuccess}
               </div>
             )}
@@ -1028,7 +1081,7 @@ export const PortalPage: React.FC<PortalPageProps> = ({
 
           <div className="pt-3 border-t border-theme space-y-2">
             <h4 className="font-bold text-theme-primary flex items-center gap-1.5">
-              <MonitorSmartphone className="w-4 h-4 text-pmp-cyan" />
+              <MonitorSmartphone className="w-4 h-4 text-cyan-700 dark:text-cyan-400" />
               <span>
                 {language === 'ar'
                   ? `سجل جلسات هذا الجهاز (${deviceSessions.length})`
@@ -1056,7 +1109,7 @@ export const PortalPage: React.FC<PortalPageProps> = ({
                       <span
                         className={`px-2 py-0.5 rounded text-[10px] font-bold ${
                           sess.active
-                            ? 'bg-emerald-500/15 text-emerald-400'
+                            ? 'bg-emerald-600/15 text-emerald-800 dark:text-emerald-300'
                             : 'bg-slate-500/15 text-theme-muted'
                         }`}
                       >
@@ -1076,7 +1129,7 @@ export const PortalPage: React.FC<PortalPageProps> = ({
                         <button
                           type="button"
                           onClick={() => void revokeDeviceSession(sess.deviceId)}
-                          className="text-[10px] text-red-400 hover:underline font-bold"
+                          className="text-[10px] text-red-700 dark:text-red-400 hover:underline font-bold"
                         >
                           {language === 'ar' ? 'إنهاء' : 'End'}
                         </button>
