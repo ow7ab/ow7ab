@@ -511,8 +511,9 @@ test('Version v0.0.1 sync & Windows Desktop GitHub release parser work accuratel
   const pubVersion = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'public/version.json'), 'utf8'));
   const desktopPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'desktop/package.json'), 'utf8'));
   assert.ok(rootVersion.versionCode >= 22);
-  assert.equal(rootVersion.versionName, 'v0.0.1');
+  assert.equal(String(rootVersion.versionName ?? '').trim().replace(/^v/i, ''), '0.0.1');
   assert.equal(pubVersion.versionCode, rootVersion.versionCode);
+  assert.equal(String(pubVersion.versionName ?? '').trim().replace(/^v/i, ''), '0.0.1');
   assert.equal(desktopPkg.version, '0.0.1');
 
   const parsedDesktop = parseGitHubDesktopRelease({

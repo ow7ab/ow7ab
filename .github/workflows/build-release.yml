@@ -838,13 +838,31 @@ jobs:
           github_release_url = os.environ["GITHUB_RELEASE_URL"]
           cert_sha256 = os.environ.get("KEYSTORE_CERT_SHA256", "")
 
+          normalized_version_name = v_name if v_name.startswith("v") else f"v{v_name}"
+          win_version = v_clean
+          desktop_pkg_path = os.path.join("desktop", "package.json")
+          if os.path.isfile(desktop_pkg_path):
+              try:
+                  with open(desktop_pkg_path, "r", encoding="utf-8") as df:
+                      win_version = str(json.load(df).get("version") or v_clean).lstrip("vV").strip()
+              except Exception:
+                  win_version = v_clean
+
+          win_tag = f"desktop-v{win_version}"
+          win_installer_url = f"https://github.com/{repo}/releases/download/{win_tag}/pmp-paints-desktop-setup-{win_version}-x64.exe"
+          win_portable_url = f"https://github.com/{repo}/releases/download/{win_tag}/pmp-paints-desktop-portable-{win_version}-x64.exe"
+
           payload = {
               "versionCode": v_code,
-              "versionName": v_name,
+              "versionName": normalized_version_name,
+              "windowsVersion": win_version,
               "downloadUrl": primary_url,
               "apkUrl": pages_url,
               "pagesDownloadUrl": pages_url,
               "githubReleaseUrl": github_release_url,
+              "rawPublicApkUrl": primary_url,
+              "windowsInstallerUrl": win_installer_url,
+              "windowsPortableUrl": win_portable_url,
               "releaseNotes": release_notes,
               "apkSha256": sha256,
               "sha256": sha256,
