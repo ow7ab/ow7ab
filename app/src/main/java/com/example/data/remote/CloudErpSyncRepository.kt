@@ -66,6 +66,7 @@ data class ClusterMemberAccess(
     val active: Boolean = false,
     val roleKey: String? = null,
     val branch: String = "",
+    val rawBranch: String = branch,
     val userCode: String = "",
     val isGlobalBranch: Boolean = false,
     val isFromCache: Boolean = false,
@@ -938,7 +939,8 @@ class CloudErpSyncRepository(
             ?.trim()
             ?.uppercase(Locale.ROOT)
             ?.takeIf { it in VALID_RBAC_ROLE_KEYS }
-        val branch = snap.safeString("branch")?.trim().orEmpty()
+        val rawBranchStr = snap.safeString("branch").orEmpty()
+        val branch = rawBranchStr.trim()
         val userCode = snap.safeString("userCode")?.trim().orEmpty()
         val isGlobal = roleKey == "ADMIN" || isGlobalBranchScope(branch)
         return ClusterMemberAccess(
@@ -946,6 +948,7 @@ class CloudErpSyncRepository(
             active = active,
             roleKey = roleKey,
             branch = branch,
+            rawBranch = rawBranchStr,
             userCode = userCode,
             isGlobalBranch = isGlobal,
             isFromCache = fromCache,
@@ -5484,7 +5487,18 @@ class CloudErpSyncRepository(
     ): com.google.firebase.firestore.QuerySnapshot {
         val colRef = cRef.collection(colName)
         if (preferBranchFirst && !memberAccess.isGlobalBranch && memberAccess.branch.isNotBlank()) {
-            return colRef.whereEqualTo("branch", memberAccess.branch).get(src).await()
+            return try {
+                colRef.whereEqualTo("branch", memberAccess.branch).get(src).await()
+            } catch (e: FirebaseFirestoreException) {
+                if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED &&
+                    memberAccess.rawBranch.isNotBlank() &&
+                    memberAccess.rawBranch != memberAccess.branch
+                ) {
+                    colRef.whereEqualTo("branch", memberAccess.rawBranch).get(src).await()
+                } else {
+                    throw e
+                }
+            }
         }
         return try {
             colRef.get(src).await()
@@ -5493,7 +5507,18 @@ class CloudErpSyncRepository(
                 !memberAccess.isGlobalBranch &&
                 memberAccess.branch.isNotBlank()
             ) {
-                colRef.whereEqualTo("branch", memberAccess.branch).get(src).await()
+                try {
+                    colRef.whereEqualTo("branch", memberAccess.branch).get(src).await()
+                } catch (e2: FirebaseFirestoreException) {
+                    if (e2.code == FirebaseFirestoreException.Code.PERMISSION_DENIED &&
+                        memberAccess.rawBranch.isNotBlank() &&
+                        memberAccess.rawBranch != memberAccess.branch
+                    ) {
+                        colRef.whereEqualTo("branch", memberAccess.rawBranch).get(src).await()
+                    } else {
+                        throw e2
+                    }
+                }
             } else {
                 throw e
             }
@@ -6581,10 +6606,10 @@ class CloudErpSyncRepository(
     ) {
         var currentReg: com.google.firebase.firestore.ListenerRegistration? = null
         val attachSeq = AtomicInteger(0)
-        fun attach(branchScoped: Boolean) {
+        fun attach(branchFilterValue: String?) {
             val seq = attachSeq.incrementAndGet()
-            val query: com.google.firebase.firestore.Query = if (branchScoped) {
-                collectionRef.whereEqualTo("branch", memberAccess.branch)
+            val query: com.google.firebase.firestore.Query = if (!branchFilterValue.isNullOrBlank()) {
+                collectionRef.whereEqualTo("branch", branchFilterValue)
             } else {
                 collectionRef
             }
@@ -6599,11 +6624,17 @@ class CloudErpSyncRepository(
                     return@addSnapshotListener
                 }
                 if (error != null) {
-                    if (!branchScoped &&
-                        error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED &&
-                        !memberAccess.isGlobalBranch &&
-                        memberAccess.branch.isNotBlank()
-                    ) {
+                    val hasRawFallback = branchFilterValue == memberAccess.branch &&
+                        memberAccess.rawBranch.isNotBlank() &&
+                        memberAccess.rawBranch != memberAccess.branch
+                    val nextBranchFilter = when {
+                        branchFilterValue == null &&
+                            !memberAccess.isGlobalBranch &&
+                            memberAccess.branch.isNotBlank() -> memberAccess.branch
+                        hasRawFallback -> memberAccess.rawBranch
+                        else -> null
+                    }
+                    if (error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED && nextBranchFilter != null) {
                         superseded.set(true)
                         val oldCurrent = currentReg
                         synchronized(activeListeners) {
@@ -6612,7 +6643,7 @@ class CloudErpSyncRepository(
                         }
                         runCatching { createdReg?.remove() }
                         runCatching { oldCurrent?.remove() }
-                        attach(branchScoped = true)
+                        attach(branchFilterValue = nextBranchFilter)
                         return@addSnapshotListener
                     }
                     onFailure(error)
@@ -6631,10 +6662,15 @@ class CloudErpSyncRepository(
                 }
             }
         }
-        val initialBranchScoped = preferBranchFilterFirst &&
+        val initialBranchFilter = if (preferBranchFilterFirst &&
             !memberAccess.isGlobalBranch &&
             memberAccess.branch.isNotBlank()
-        attach(branchScoped = initialBranchScoped)
+        ) {
+            memberAccess.branch
+        } else {
+            null
+        }
+        attach(branchFilterValue = initialBranchFilter)
     }
 
     /**
@@ -7137,7 +7173,9 @@ class CloudErpSyncRepository(
                         }
                     }
                 }
-            activeListeners.add(weightsListener)
+            synchronized(activeListeners) {
+                activeListeners.add(weightsListener)
+            }
 
             registerBranchAwareCollectionListener(
                 collectionRef = cRef.collection("factory_items"),

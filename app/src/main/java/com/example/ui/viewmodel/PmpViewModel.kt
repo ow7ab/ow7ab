@@ -4058,12 +4058,16 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
             }
             lastHealthCheckAtMs = now
             serverHealthJob = viewModelScope.launch(Dispatchers.IO) {
-                val report = cloudErpSyncRepo.checkServerHealth(serverClusterCode.value)
-                _serverHealthReport.value = report
-                if (report.isOnline) {
-                    _cloudSyncState.value = "سيرفر Google Cloud متصل ونشط • استجابة ${report.responseTimeMs}ms"
-                } else {
-                    _cloudSyncState.value = report.message
+                try {
+                    val report = cloudErpSyncRepo.checkServerHealth(serverClusterCode.value)
+                    _serverHealthReport.value = report
+                    if (report.isOnline) {
+                        _cloudSyncState.value = "سيرفر Google Cloud متصل ونشط • استجابة ${report.responseTimeMs}ms"
+                    } else {
+                        _cloudSyncState.value = report.message
+                    }
+                } finally {
+                    lastHealthCheckAtMs = System.currentTimeMillis()
                 }
             }
         }
