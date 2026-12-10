@@ -1102,8 +1102,8 @@ class CloudErpSyncRepository(
                     if (isDirActive && serverRoleKey != null) {
                         val dirUserCode = dirSnap.safeString("userCode")?.trim().orEmpty()
                         val resolvedCode = dirUserCode.ifBlank { "EMP-${cleanUid.take(6)}" }
-                        val dirBranch = dirSnap.get("branch") as? String
-                        val resolvedBranch = dirBranch ?: "الخرطوم"
+                        val dirBranch = dirSnap.safeString("branch")?.trim()
+                        val resolvedBranch = dirBranch?.let { normalizeRbacBranch(it) } ?: "الخرطوم"
                         val dirPerms = dirSnap.get("permissions") as? String
                         val resolvedPerms = dirPerms ?: "صلاحية العرض"
                         val payload = buildMap<String, Any> {
@@ -2588,7 +2588,7 @@ class CloudErpSyncRepository(
                                             "phoneOrEmail" to u.phoneOrEmail,
                                             "pinOrPassword" to u.pinOrPassword,
                                             "role" to u.role,
-                                            "branch" to u.branch.ifBlank { "الخرطوم" },
+                                            "branch" to u.branch.trim().ifBlank { "الخرطوم" },
                                             "permissions" to u.permissions,
                                             "serverSyncToken" to u.serverSyncToken,
                                             "remoteServerId" to u.remoteServerId,
@@ -2643,7 +2643,7 @@ class CloudErpSyncRepository(
                                         "userCode" to safeId(u.userCode, "USR-${u.id}"),
                                         "username" to u.username,
                                         "roleKey" to resolveCanonicalRbacTier(u),
-                                        "branch" to u.branch.ifBlank { "الخرطوم" },
+                                        "branch" to normalizeRbacBranch(u.branch),
                                         "permissions" to u.permissions.ifBlank { "صلاحية العرض" },
                                         "active" to u.active,
                                         "updatedAt" to System.currentTimeMillis(),
@@ -5480,7 +5480,7 @@ class CloudErpSyncRepository(
         colName: String,
         memberAccess: ClusterMemberAccess,
         src: com.google.firebase.firestore.Source = com.google.firebase.firestore.Source.DEFAULT,
-        preferBranchFirst: Boolean = false
+        preferBranchFirst: Boolean = true
     ): com.google.firebase.firestore.QuerySnapshot {
         val colRef = cRef.collection(colName)
         if (preferBranchFirst && !memberAccess.isGlobalBranch && memberAccess.branch.isNotBlank()) {
@@ -5510,7 +5510,7 @@ class CloudErpSyncRepository(
         colName = colName,
         memberAccess = memberAccess,
         src = src,
-        preferBranchFirst = false
+        preferBranchFirst = true
     ).size()
 
     /**
@@ -5541,6 +5541,8 @@ class CloudErpSyncRepository(
             )
         }
 
+        var failedCollectionsSummary = ""
+        var resolvedAccessForDiag = ClusterMemberAccess()
         try {
             val memberAccess = ensureOwnClusterMemberRegistration(
                 clusterCode = cleanCluster,
@@ -5549,6 +5551,7 @@ class CloudErpSyncRepository(
                 fbEmail = fbUser.email,
                 requireServer = true
             )
+            resolvedAccessForDiag = memberAccess
             if (!memberAccess.isAuthorized) {
                 val latency = System.currentTimeMillis() - start
                 val pendingMsg = if (!memberAccess.exists) {
@@ -5593,8 +5596,12 @@ class CloudErpSyncRepository(
                 if (firstFailure != null) {
                     val failedCols = colNames.zip(awaited)
                         .filter { (_, r) -> r.isFailure }
-                        .joinToString(", ") { (name, _) -> name }
-                    Log.w(TAG, "Server health check failed on collections [$failedCols]: ${firstFailure.message}")
+                        .joinToString(",") { (name, _) -> name }
+                    failedCollectionsSummary = failedCols
+                    Log.w(
+                        TAG,
+                        "Server health check failed on collections [$failedCols] (role=${memberAccess.roleKey}, global=${memberAccess.isGlobalBranch}): ${firstFailure.message}"
+                    )
                     throw firstFailure
                 }
                 awaited.map { it.getOrDefault(0) } + userDef.await()
@@ -5648,9 +5655,20 @@ class CloudErpSyncRepository(
                         message = pendingMsg
                     )
                 }
+                resolvedAccessForDiag = confirmedAccess
             }
-            val entry = recordStructuredError("SERVER_HEALTH_CHECK", "erp_clusters/$cleanCluster", e)
-            Log.e(TAG, "Server health check failed: ${entry.sanitizedMessage}", e)
+            val failedPath = if (failedCollectionsSummary.isNotBlank()) {
+                "erp_clusters/$cleanCluster/$failedCollectionsSummary"
+            } else {
+                "erp_clusters/$cleanCluster"
+            }
+            handleFirestoreError(e, OperationType.LIST, failedPath)
+            val entry = recordStructuredError("SERVER_HEALTH_CHECK", failedPath, e)
+            Log.e(
+                TAG,
+                "Server health check failed on [$failedPath] (role=${resolvedAccessForDiag.roleKey}, global=${resolvedAccessForDiag.isGlobalBranch}): ${entry.sanitizedMessage}",
+                e
+            )
             ServerHealthReport(
                 isOnline = false,
                 endpoint = endpointUrl,
@@ -6555,32 +6573,45 @@ class CloudErpSyncRepository(
         collectionRef: com.google.firebase.firestore.CollectionReference,
         memberAccess: ClusterMemberAccess,
         activeListeners: MutableList<com.google.firebase.firestore.ListenerRegistration>,
-        preferBranchFilterFirst: Boolean = false,
+        preferBranchFilterFirst: Boolean = true,
         onFailure: (com.google.firebase.firestore.FirebaseFirestoreException) -> Unit = { error ->
             updateCollectionSyncMetadata(collectionRef.id, hasPendingWrites = false, fromCache = true, docCount = 0, errorMsg = error.message)
         },
         onData: (com.google.firebase.firestore.QuerySnapshot) -> Unit
     ) {
         var currentReg: com.google.firebase.firestore.ListenerRegistration? = null
+        val attachSeq = AtomicInteger(0)
         fun attach(branchScoped: Boolean) {
+            val seq = attachSeq.incrementAndGet()
             val query: com.google.firebase.firestore.Query = if (branchScoped) {
                 collectionRef.whereEqualTo("branch", memberAccess.branch)
             } else {
                 collectionRef
             }
             var createdReg: com.google.firebase.firestore.ListenerRegistration? = null
+            val superseded = java.util.concurrent.atomic.AtomicBoolean(false)
             createdReg = query.addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snapshot, error ->
+                if (superseded.get() || attachSeq.get() != seq) {
+                    createdReg?.let { reg ->
+                        synchronized(activeListeners) { activeListeners.remove(reg) }
+                        runCatching { reg.remove() }
+                    }
+                    return@addSnapshotListener
+                }
                 if (error != null) {
                     if (!branchScoped &&
                         error.code == FirebaseFirestoreException.Code.PERMISSION_DENIED &&
                         !memberAccess.isGlobalBranch &&
                         memberAccess.branch.isNotBlank()
                     ) {
-                        val toRemove = createdReg ?: currentReg
-                        toRemove?.let { old ->
-                            activeListeners.remove(old)
-                            runCatching { old.remove() }
+                        superseded.set(true)
+                        val oldCurrent = currentReg
+                        synchronized(activeListeners) {
+                            createdReg?.let { activeListeners.remove(it) }
+                            oldCurrent?.let { activeListeners.remove(it) }
                         }
+                        runCatching { createdReg?.remove() }
+                        runCatching { oldCurrent?.remove() }
                         attach(branchScoped = true)
                         return@addSnapshotListener
                     }
@@ -6591,8 +6622,14 @@ class CloudErpSyncRepository(
                     onData(snapshot)
                 }
             }
-            currentReg = createdReg
-            activeListeners.add(createdReg)
+            if (superseded.get() || attachSeq.get() != seq) {
+                runCatching { createdReg.remove() }
+            } else {
+                currentReg = createdReg
+                synchronized(activeListeners) {
+                    activeListeners.add(createdReg)
+                }
+            }
         }
         val initialBranchScoped = preferBranchFilterFirst &&
             !memberAccess.isGlobalBranch &&
@@ -6650,7 +6687,9 @@ class CloudErpSyncRepository(
                         }
                     }
                 }
-            activeListeners.add(epochListener)
+            synchronized(activeListeners) {
+                activeListeners.add(epochListener)
+            }
 
             registerBranchAwareCollectionListener(
                 collectionRef = cRef.collection("deleted_records"),
@@ -6803,6 +6842,9 @@ class CloudErpSyncRepository(
                                 attachOperationalListeners(serverAccess)
                                 trySend(1)
                             } else if (activeAccess?.isAuthorized == true) {
+                                val movPath = "erp_clusters/$cleanCluster/movements"
+                                handleFirestoreError(error, OperationType.LIST, movPath)
+                                recordStructuredError("OBSERVE_LIVE_MOVEMENTS", movPath, error)
                                 RoomTransactionLogger.recordSyncBreakage(
                                     operation = "OBSERVE_LIVE_MOVEMENTS",
                                     entityType = "movements",
@@ -6813,6 +6855,9 @@ class CloudErpSyncRepository(
                             }
                         }
                     } else if (stillSignedIn && activeAccess?.isAuthorized == true) {
+                        val movPath = "erp_clusters/$cleanCluster/movements"
+                        handleFirestoreError(error, OperationType.LIST, movPath)
+                        recordStructuredError("OBSERVE_LIVE_MOVEMENTS", movPath, error)
                         RoomTransactionLogger.recordSyncBreakage(
                             operation = "OBSERVE_LIVE_MOVEMENTS",
                             entityType = "movements",

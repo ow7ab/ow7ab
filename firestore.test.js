@@ -1900,3 +1900,82 @@ test("31. Global branch alias ('كل الفروع (السودان ومصر)') gr
   await assertSucceeds(unprovDb.collection("erp_clusters").doc(CLUSTER).collection("cluster_members").doc(UNPROVISIONED_UID).get());
   await assertFails(unprovDb.collection("erp_clusters").doc(CLUSTER).collection("movements").get());
 });
+
+test("32. Branch-scoped queries and case/whitespace-normalized cluster_members succeed while cross-branch reads remain denied", async () => {
+  await seedClusterRbac();
+  const TRIM_EMP_UID = "trimmed_emp_sd_930";
+  const LOWER_ALL_UID = "lower_all_acc_931";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const cRef = ctx.firestore().collection("erp_clusters").doc(CLUSTER);
+    await cRef.collection("cluster_members").doc(TRIM_EMP_UID).set({
+      uid: TRIM_EMP_UID,
+      userCode: "USR-SD-930",
+      roleKey: "employee",
+      branch: " فرع السودان (SD-001) ",
+      permissions: "المبيعات,الخزن",
+      active: true,
+    });
+    await cRef.collection("cluster_members").doc(LOWER_ALL_UID).set({
+      uid: LOWER_ALL_UID,
+      userCode: "USR-ALL-931",
+      roleKey: " accountAnt ".trim(),
+      branch: " all ",
+      permissions: "الخزن,المبيعات",
+      active: true,
+    });
+    await cRef.collection("movements").doc("MOV-SD-930").set({
+      id: 9301,
+      amount: 2500,
+      currency: "SDG",
+      direction: "وارد",
+      cashbox: "خزنة السودان",
+      branch: "فرع السودان (SD-001)",
+      status: "active",
+    });
+    await cRef.collection("movements").doc("MOV-EG-930").set({
+      id: 9302,
+      amount: 1200,
+      currency: "EGP",
+      direction: "وارد",
+      cashbox: "خزنة مصر",
+      branch: "فرع القاهرة (EG-001)",
+      status: "active",
+    });
+    await cRef.collection("invoices").doc("INV-SD-930").set({
+      id: 9303,
+      customerName: "عميل الخرطوم",
+      branch: "فرع السودان (SD-001)",
+      total: 3500,
+      subtotal: 3500,
+    });
+    await cRef.collection("products").doc("PROD-SD-930").set({
+      id: 9304,
+      name: "طلاء خارجي",
+      branch: "فرع السودان (SD-001)",
+    });
+    await cRef.collection("customers").doc("CUST-SD-930").set({
+      id: 9305,
+      name: "شركة النيل",
+      branch: "فرع السودان (SD-001)",
+    });
+  });
+
+  const trimEmpDb = testEnv.authenticatedContext(TRIM_EMP_UID).firestore().collection("erp_clusters").doc(CLUSTER);
+  const lowerAllDb = testEnv.authenticatedContext(LOWER_ALL_UID).firestore().collection("erp_clusters").doc(CLUSTER);
+
+  // Branch-scoped queries match trimmed member branch and normalized lowercase roleKey
+  await assertSucceeds(trimEmpDb.collection("movements").where("branch", "==", "فرع السودان (SD-001)").get());
+  await assertSucceeds(trimEmpDb.collection("invoices").where("branch", "==", "فرع السودان (SD-001)").get());
+  await assertSucceeds(trimEmpDb.collection("products").where("branch", "==", "فرع السودان (SD-001)").get());
+  await assertSucceeds(trimEmpDb.collection("customers").where("branch", "==", "فرع السودان (SD-001)").get());
+
+  // Cross-branch single-doc read and cross-branch query are denied for branch-scoped employee
+  await assertFails(trimEmpDb.collection("movements").doc("MOV-EG-930").get());
+  await assertFails(trimEmpDb.collection("movements").where("branch", "==", "فرع القاهرة (EG-001)").get());
+
+  // Global lowercase/whitespace ' all ' and mixed-case roleKey can read all branches
+  await assertSucceeds(lowerAllDb.collection("movements").get());
+  await assertSucceeds(lowerAllDb.collection("movements").doc("MOV-EG-930").get());
+});
+
