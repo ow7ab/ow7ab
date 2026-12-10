@@ -110,7 +110,6 @@ jobs:
                           "wrangler.toml",
                           ".gitignore",
                           ".github/workflows/deploy-web.yml",
-                          ".github/workflows/build-release.yml",
                           ".github/workflows/build-desktop.yml",
                       )
                       for f in changed_files
@@ -825,8 +824,10 @@ jobs:
           with open("/tmp/release_notes.txt", "r", encoding="utf-8") as nf:
               release_notes = nf.read().strip()
 
+          repo = os.environ.get("GITHUB_REPOSITORY", "ow7ab/ow7ab")
           v_code = int(os.environ["V_CODE"])
           v_name = os.environ["V_NAME"]
+          v_clean = v_name.lstrip("vV").strip()
           sha256 = os.environ["APK_SHA256"]
           file_size_bytes = int(os.environ["APK_SIZE_BYTES"])
           file_size_mb = float(os.environ["APK_SIZE_MB"])
