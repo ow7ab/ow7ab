@@ -2081,21 +2081,27 @@ class PmpRepository(
         uid: String,
         email: String?,
         displayName: String?,
-        isEmailVerified: Boolean = false
+        isEmailVerified: Boolean = false,
+        serverVerifiedAccountCode: String? = null
     ): GoogleSignInBindingResult {
         val cleanEmail = email?.trim()?.lowercase(Locale.ROOT).orEmpty()
-        if (uid.isBlank() || cleanEmail.isBlank()) {
+        val verifiedCode = serverVerifiedAccountCode?.trim().orEmpty()
+        if (uid.isBlank() || !isEmailVerified || !com.example.data.remote.CloudErpSyncRepository.isExplicitEmailAddress(cleanEmail)) {
             return GoogleSignInBindingResult.RejectedUnregistered(UNAUTHORIZED_GOOGLE_MESSAGE)
         }
 
         val allUsers = dao.getAllUserAccounts().first()
         val isPrimaryManagerEmail = cleanEmail == "oaw7ab@gmail.com" || cleanEmail == "admin@pmp-paints.com"
 
-        // Strictly match by registered email (or matching primary manager account ONLY when email is blank,
-        // or when Firebase verified the owner email and the seeded default admin doc holds admin@pmp-paints.com)
-        val existing = allUsers.firstOrNull { user ->
+        // Strictly match by registered explicit email, server-verified account code (from Firestore email_directory/cluster_members/linked_accounts),
+        // or matching primary manager account ONLY when email is blank or Firebase verified the owner email.
+        val existing = (if (verifiedCode.isNotBlank() && isEmailVerified) {
+            allUsers.firstOrNull { user ->
+                user.userCode.equals(verifiedCode, ignoreCase = true)
+            }
+        } else null) ?: allUsers.firstOrNull { user ->
             val userEmail = user.phoneOrEmail.trim().lowercase(Locale.ROOT)
-            val exactEmailMatch = userEmail.isNotBlank() && userEmail == cleanEmail
+            val exactEmailMatch = com.example.data.remote.CloudErpSyncRepository.isExplicitEmailAddress(userEmail) && userEmail == cleanEmail
             val isKnownAdminCode = user.userCode == "USR-HQ-001" ||
                 user.userCode == "USR-ADMIN" ||
                 user.userCode == "USR-PMP-001"
@@ -2106,23 +2112,18 @@ class PmpRepository(
             exactEmailMatch || primaryAdminMatch
         }
 
-        // Strict whitelist: reject unregistered, deleted, inactive, or pending accounts with ZERO DB mutations
+        // Strict whitelist: reject unregistered, deleted, inactive, suspended, disabled, rejected, or pending accounts with ZERO DB mutations
         if (existing == null ||
             DeletedAccountsRegistry.isDeleted(existing.userCode, existing.username, cleanEmail) ||
             !existing.active ||
-            existing.syncStatus == "PENDING_MANAGER_APPROVAL"
+            com.example.data.remote.CloudErpSyncRepository.isBlockedAccountStatus(existing.syncStatus)
         ) {
             return GoogleSignInBindingResult.RejectedUnregistered(UNAUTHORIZED_GOOGLE_MESSAGE)
         }
 
-        // Prevent hijacking an existing account already bound to a different Firebase UID
+        // Prevent hijacking an existing account already bound to a different genuine Firebase UID
         val existingRemoteUid = existing.remoteServerId.trim()
-        val isBoundToDifferentFirebaseUid = existingRemoteUid.length >= 20 &&
-            !existingRemoteUid.startsWith("CLOUD-") &&
-            !existingRemoteUid.startsWith("SRV-") &&
-            !existingRemoteUid.startsWith("USR-") &&
-            !existingRemoteUid.startsWith("SYNC-") &&
-            !existingRemoteUid.startsWith("REQ-") &&
+        val isBoundToDifferentFirebaseUid = com.example.data.remote.CloudErpSyncRepository.isGenuineFirebaseUid(existingRemoteUid) &&
             existingRemoteUid != uid
         if (isBoundToDifferentFirebaseUid && !existing.phoneOrEmail.trim().equals(cleanEmail, ignoreCase = true)) {
             return GoogleSignInBindingResult.RejectedUnregistered(UNAUTHORIZED_GOOGLE_MESSAGE)

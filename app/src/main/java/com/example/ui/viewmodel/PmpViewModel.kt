@@ -4540,20 +4540,19 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                                 val remoteUid = authenticated.remoteServerId.trim()
                                 val isExplicitDifferentUid = existingFb != null &&
                                     !existingFb.isAnonymous &&
-                                    remoteUid.length >= 20 &&
-                                    !remoteUid.startsWith("CLOUD-") &&
-                                    !remoteUid.startsWith("SRV-") &&
-                                    !remoteUid.startsWith("USR-") &&
+                                    com.example.data.remote.CloudErpSyncRepository.isGenuineFirebaseUid(remoteUid) &&
                                     remoteUid != existingFb.uid
                                 if (isExplicitDifferentUid) {
                                     runCatching { Firebase.auth.signOut() }
                                 }
+                                val devIdForEnroll = com.example.util.BiometricPreferenceManager.getDeviceIdentifier(app)
                                 cloudErpSyncRepo.getOrEnsureActiveFirebaseUser()?.let { activeFb ->
                                     cloudErpSyncRepo.ensureOwnClusterMemberRegistration(
                                         clusterCode = serverClusterCode.value,
                                         account = authenticated,
                                         fbUid = activeFb.uid,
-                                        fbEmail = activeFb.email
+                                        fbEmail = activeFb.email,
+                                        deviceId = devIdForEnroll
                                     )
                                     val refreshed = cloudErpSyncRepo.pullSingleUserAccountFromCloud(
                                         clusterCode = serverClusterCode.value,
@@ -4614,11 +4613,13 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                 var cloudNetworkOrTimeoutError: String? = null
                 try {
                     val timedResult = kotlinx.coroutines.withTimeoutOrNull(8000L) {
+                        val lookupDeviceId = com.example.util.BiometricPreferenceManager.getDeviceIdentifier(app)
                         val cloudAuthRes = cloudErpSyncRepo.findAndAuthenticateUserInCloud(
                             identity = cleanIdentity,
                             passwordOrPin = cleanSecret,
                             dao = repository.getDao(),
-                            clusterCode = serverClusterCode.value
+                            clusterCode = serverClusterCode.value,
+                            deviceId = lookupDeviceId
                         )
                         if (cloudAuthRes.isSuccess) {
                             cloudUser = cloudAuthRes.getOrNull()
@@ -5166,7 +5167,7 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
         uid: String,
         email: String?,
         displayName: String?,
-        isEmailVerified: Boolean = true,
+        isEmailVerified: Boolean = false,
         onApprovedSuccess: (UserAccountEntity) -> Unit = {},
         onRejected: (String) -> Unit = {},
         onPendingApproval: (String) -> Unit = {}
@@ -5175,7 +5176,8 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
             val app = getApplication<Application>()
             val cleanEmail = email?.trim()?.lowercase(Locale.ROOT).orEmpty()
 
-            // 1. Strict server-side whitelist check FIRST (read-only; zero DB writes on rejection)
+            val deviceId = com.example.util.BiometricPreferenceManager.getDeviceIdentifier(app)
+            // 1. Strict server-side whitelist check FIRST (claims cluster_members/{uid} for pre-provisioned verified email_directory users before reading user_accounts)
             var cloudCheck: com.example.data.remote.CloudGoogleWhitelistResult? = null
             try {
                 cloudCheck = withTimeoutOrNull(5500L) {
@@ -5184,7 +5186,8 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                         dao = repository.getDao(),
                         fbUid = uid,
                         fbEmail = cleanEmail,
-                        isEmailVerified = isEmailVerified
+                        isEmailVerified = isEmailVerified,
+                        deviceId = deviceId
                     )
                 }
             } catch (e: Exception) {
@@ -5212,11 +5215,28 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
+            val serverVerifiedCode = if (cloudCheck?.isWhitelistedAndActive == true) {
+                cloudCheck.account?.userCode
+            } else null
+
             // 2. Bind strictly read-only to an already-registered & active ERP account (never auto-creates or promotes)
-            when (val res = repository.bindFirebaseUserSession(uid, cleanEmail, displayName, isEmailVerified = isEmailVerified)) {
+            when (val res = repository.bindFirebaseUserSession(
+                uid = uid,
+                email = cleanEmail,
+                displayName = displayName,
+                isEmailVerified = isEmailVerified,
+                serverVerifiedAccountCode = serverVerifiedCode
+            )) {
                 is GoogleSignInBindingResult.Approved -> {
-                    val deviceId = com.example.util.BiometricPreferenceManager.getDeviceIdentifier(app)
-                    if (com.example.util.AuthSecurityManager.isDeviceRevokedForUser(app, res.account.userCode, deviceId)) {
+                    val freshAccount = if (cloudCheck?.isWhitelistedAndActive == true &&
+                        cloudCheck.account != null &&
+                        cloudCheck.account.userCode.equals(res.account.userCode, ignoreCase = true)
+                    ) {
+                        cloudCheck.account
+                    } else {
+                        res.account
+                    }
+                    if (com.example.util.AuthSecurityManager.isDeviceRevokedForUser(app, freshAccount.userCode, deviceId)) {
                         repository.getDao().setActiveSessionUser(-1L)
                         withContext(NonCancellable) {
                             com.example.util.UserSessionManager.suppressDestructiveResetOnSwitch = true
@@ -5226,7 +5246,7 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                                 com.example.util.UserSessionManager.suppressDestructiveResetOnSwitch = false
                             }
                         }
-                        val msg = "هذا الجهاز موقوف أمنياً للحساب (${res.account.fullName})."
+                        val msg = "هذا الجهاز موقوف أمنياً للحساب (${freshAccount.fullName})."
                         postMessage(msg, isError = true)
                         onRejected(msg)
                         return@launch
@@ -5234,9 +5254,10 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                     try {
                         val memberAccess = cloudErpSyncRepo.ensureOwnClusterMemberRegistration(
                             clusterCode = serverClusterCode.value,
-                            account = res.account,
+                            account = freshAccount,
                             fbUid = uid,
-                            fbEmail = cleanEmail
+                            fbEmail = cleanEmail,
+                            deviceId = deviceId
                         )
                         if (memberAccess.isAuthorized &&
                             (memberAccess.roleKey == "ADMIN" || memberAccess.roleKey == "MANAGER")
@@ -5244,7 +5265,7 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                             cloudErpSyncRepo.pullAndMergeCloudUsers(
                                 clusterCode = serverClusterCode.value,
                                 dao = repository.getDao(),
-                                currentActiveUserId = res.account.id,
+                                currentActiveUserId = freshAccount.id,
                                 deviceId = deviceId
                             )
                         }
@@ -5252,7 +5273,7 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                         Log.w("PmpViewModel", "Cloud ERP read-only sync error: ${e.message}")
                     }
                     completeAuthenticatedSessionLogin(
-                        user = res.account,
+                        user = freshAccount,
                         method = "GOOGLE_OAUTH",
                         bindBiometricIfFirstOrSameUser = true
                     ) { authenticated ->

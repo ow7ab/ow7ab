@@ -86,6 +86,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
+private fun Context.findActivityOrNull(): Activity? {
+    var ctx: Context? = this
+    while (ctx is android.content.ContextWrapper) {
+        if (ctx is Activity) return ctx
+        ctx = ctx.baseContext
+    }
+    return ctx as? Activity
+}
+
 /**
  * Interactive Google Sign-In flow via Credential Manager and GetSignInWithGoogleOption.
  */
@@ -122,7 +131,7 @@ fun onGoogleSignInClicked(
                 onAuthError("مفتاح ربط Firebase API غير مدمج في هذه النسخة من التطبيق. يرجى بناء التطبيق مع ملف google-services.json أو تعيين FIREBASE_API_KEY.")
                 return@launch
             }
-            val activityContext = context as? Activity ?: context
+            val activityContext = context.findActivityOrNull() ?: context
             val result = credentialManager.getCredential(activityContext, request)
             val credential = result.credential
             if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
@@ -182,7 +191,7 @@ fun attemptAutoSignIn(
         .build()
     scope.launch {
         try {
-            val activityContext = context as? Activity ?: context
+            val activityContext = context.findActivityOrNull() ?: context
             val credential = credentialManager.getCredential(activityContext, request).credential
             if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val idToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
@@ -211,12 +220,14 @@ fun signOutFromFirebaseAndCredentials(
     val credentialManager = CredentialManager.create(context)
     scope.launch {
         withContext(NonCancellable) {
+            com.example.util.UserSessionManager.suppressDestructiveResetOnSwitch = true
             try {
                 credentialManager.clearCredentialState(ClearCredentialStateRequest())
             } catch (e: Exception) {
                 Log.w("Auth", "Failed to clear credential state: ${e.message}")
             } finally {
                 runCatching { Firebase.auth.signOut() }
+                com.example.util.UserSessionManager.suppressDestructiveResetOnSwitch = false
                 onSignOutComplete()
             }
         }

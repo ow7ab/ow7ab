@@ -390,10 +390,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const validateAccountAccessState = (account: UserAccount) => {
-    if (account.syncStatus === 'PENDING_MANAGER_APPROVAL') {
+    const status = String(account.syncStatus || '').trim().toUpperCase();
+    if (status === 'PENDING_MANAGER_APPROVAL') {
       throw new Error('حسابك بانتظار موافقة مدير النظام وتفعيل الصلاحيات.');
     }
-    if (!account.active) {
+    if (status === 'SUSPENDED' || status === 'DISABLED' || status === 'REJECTED' || status === 'DELETED' || !account.active) {
       throw new Error('تم تجميد هذا الحساب من قبل الإدارة. يرجى مراجعة مدير النظام.');
     }
   };
@@ -768,6 +769,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const email = (fbUser?.email || '').trim().toLowerCase();
       if (!email) {
         throw new Error('لم يتم استلام البريد الإلكتروني من حساب Google.');
+      }
+      if (!fbUser.emailVerified) {
+        await fbSignOut(auth).catch(() => {});
+        throw new Error('يجب أن يكون البريد الإلكتروني لحساب Google موثقاً ومعتمداً من إدارة النظام.');
       }
 
       await AccountService.ensureOwnClusterMemberRegistration(null, fbUser.uid, email).catch(() => {});

@@ -52,6 +52,55 @@ export function buildEmailDirectoryKey(email: string): string {
   return safeId(`EMAIL_${normalized}`, 'EMAIL_USER').slice(0, 100);
 }
 
+/**
+ * Returns true only for genuine Firebase Auth UIDs and excludes local/sync placeholders
+ * such as "SYNC-NODE-HQ01", "SRV-NODE-...", "CLOUD-...", "SRV-...", "SYNC-...", "USR-...", or "REQ-...".
+ * Matches Android CloudErpSyncRepository.isGenuineFirebaseUid exactly.
+ */
+export function isGenuineFirebaseUid(raw?: string | null): boolean {
+  const clean = (raw || '').trim();
+  if (clean.length < 20) return false;
+  const upper = clean.toUpperCase();
+  return (
+    !upper.startsWith('SRV-NODE-') &&
+    !upper.startsWith('SYNC-NODE-') &&
+    !upper.startsWith('CLOUD-') &&
+    !upper.startsWith('SRV-') &&
+    !upper.startsWith('SYNC-') &&
+    !upper.startsWith('USR-') &&
+    !upper.startsWith('REQ-')
+  );
+}
+
+export const BLOCKED_ACCOUNT_STATUSES = new Set([
+  'PENDING_MANAGER_APPROVAL',
+  'SUSPENDED',
+  'DISABLED',
+  'REJECTED',
+  'DELETED'
+]);
+
+export function isBlockedAccountStatus(syncStatus?: string | null): boolean {
+  return BLOCKED_ACCOUNT_STATUSES.has(String(syncStatus || '').trim().toUpperCase());
+}
+
+export function isExplicitEmailAddress(raw?: string | null): boolean {
+  const clean = String(raw || '').trim().toLowerCase();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean);
+}
+
+export function isAccountApprovedForAccess(account?: {
+  active?: boolean;
+  syncStatus?: string | null;
+  deleted?: boolean;
+} | null): boolean {
+  if (!account) return false;
+  if (account.deleted === true) return false;
+  if (account.active === false) return false;
+  if (isBlockedAccountStatus(account.syncStatus)) return false;
+  return true;
+}
+
 export function normalizeRbacBranch(rawBranch?: string | null): string {
   const cleaned = (rawBranch || '').trim();
   if (!cleaned) return 'الخرطوم';
@@ -254,8 +303,10 @@ export const AccountService = {
    * 2) Direct document lookups (`email_directory/{emailKey}` -> `user_accounts/{userCode}`, `cluster_members/{uid}` -> `user_accounts/{userCode}`, `linked_accounts/{uid}`).
    * 3) Collection-wide `user_accounts` scan ONLY when the signed-in member holds ADMIN or MANAGER role.
    */
-  async findSignedInUserAccount(fbUser: { uid: string; email?: string | null; isAnonymous?: boolean }): Promise<UserAccount | null> {
+  async findSignedInUserAccount(fbUser: { uid: string; email?: string | null; emailVerified?: boolean; isAnonymous?: boolean }): Promise<UserAccount | null> {
     if (!fbUser?.uid || fbUser.isAnonymous || !auth.currentUser || auth.currentUser.isAnonymous) return null;
+    const isEmailVerified = fbUser.emailVerified ?? auth.currentUser.emailVerified;
+    if (isEmailVerified === false) return null;
     const cluster = ErpDataService.activeCluster || PRIMARY_CLUSTER;
     const cleanUid = safeId(fbUser.uid, fbUser.uid);
     const cleanEmail = (fbUser.email || '').trim().toLowerCase();
@@ -270,8 +321,20 @@ export const AccountService = {
       .catch(() => getDoc(doc(firestore, `erp_clusters/${cluster}/cluster_members`, cleanUid)))
       .catch(() => null);
     const memberData = memberSnap && memberSnap.exists() ? memberSnap.data() || {} : null;
+    if (memberData && memberData.active === false) return null;
     const memberRoleKey = String(memberData?.roleKey || '').toUpperCase();
     const memberUserCode = String(memberData?.userCode || '').trim();
+
+    const isEligibleAccountDoc = (acc: UserAccount, rawData: Record<string, any>): boolean => {
+      if (!isAccountApprovedForAccess({ active: acc.active, syncStatus: acc.syncStatus, deleted: rawData.deleted === true })) {
+        return false;
+      }
+      const existingLinkedUid = String(rawData.linkedUid || acc.linkedUid || acc.remoteServerId || '').trim();
+      if (isGenuineFirebaseUid(existingLinkedUid) && existingLinkedUid !== fbUser.uid) {
+        return false;
+      }
+      return true;
+    };
 
     const tryDirectUserDoc = async (docId: string): Promise<UserAccount | null> => {
       const cleanDocId = safeId(docId, '');
@@ -280,7 +343,9 @@ export const AccountService = {
         .catch(() => getDoc(doc(firestore, `erp_clusters/${cluster}/user_accounts`, cleanDocId)))
         .catch(() => null);
       if (snap && snap.exists()) {
-        return mapFirestoreDocToUserAccount(snap.id, snap.data() || {}, 1);
+        const raw = snap.data() || {};
+        const acc = mapFirestoreDocToUserAccount(snap.id, raw, 1);
+        return isEligibleAccountDoc(acc, raw) ? acc : null;
       }
       return null;
     };
@@ -293,45 +358,49 @@ export const AccountService = {
         .catch(() => null);
       if (dirSnap && dirSnap.exists()) {
         const d = dirSnap.data() || {};
-        const dirCode = String(d.userCode || '').trim();
-        if (dirCode) {
-          const direct = await tryDirectUserDoc(dirCode);
-          if (direct) return direct;
-        }
-        // If user_accounts doc was not yet written separately, synthesize from authoritative email_directory record
-        if (d.active !== false && dirCode) {
-          const roleLabel =
-            d.roleKey === 'ADMIN'
-              ? 'مدير النظام'
-              : d.roleKey === 'MANAGER'
-              ? 'المدير'
-              : d.roleKey === 'ACCOUNTANT'
-              ? 'المحاسب'
-              : d.roleKey === 'DEPUTY_ACCOUNTANT'
-              ? 'نائب محاسب'
-              : 'موظف';
-          return mapFirestoreDocToUserAccount(
-            dirCode,
-            {
-              id: 1,
-              userCode: dirCode,
-              fullName: String(d.fullName || d.username || cleanEmail.split('@')[0]),
-              username: String(d.username || cleanEmail.split('@')[0]),
-              phoneOrEmail: cleanEmail,
-              role: roleLabel,
-              branch: String(d.branch || 'الخرطوم'),
-              permissions: String(d.permissions || 'صلاحية العرض'),
-              syncStatus: 'APPROVED_BY_MANAGER',
-              active: d.active !== false
-            },
-            1
-          );
+        const dirEmail = String(d.email || '').trim().toLowerCase();
+        const emailMatches = !dirEmail || dirEmail === cleanEmail;
+        if (d.active === true && emailMatches) {
+          const dirCode = String(d.userCode || '').trim();
+          if (dirCode) {
+            const direct = await tryDirectUserDoc(dirCode);
+            if (direct) return direct;
+          }
+          // If user_accounts doc was not yet written separately, synthesize from authoritative active email_directory record
+          if (dirCode) {
+            const roleLabel =
+              d.roleKey === 'ADMIN'
+                ? 'مدير النظام'
+                : d.roleKey === 'MANAGER'
+                ? 'المدير'
+                : d.roleKey === 'ACCOUNTANT'
+                ? 'المحاسب'
+                : d.roleKey === 'DEPUTY_ACCOUNTANT'
+                ? 'نائب محاسب'
+                : 'موظف';
+            return mapFirestoreDocToUserAccount(
+              dirCode,
+              {
+                id: 1,
+                userCode: dirCode,
+                fullName: String(d.fullName || d.username || cleanEmail.split('@')[0]),
+                username: String(d.username || cleanEmail.split('@')[0]),
+                phoneOrEmail: cleanEmail,
+                role: roleLabel,
+                branch: String(d.branch || 'الخرطوم'),
+                permissions: String(d.permissions || 'صلاحية العرض'),
+                syncStatus: 'APPROVED_BY_MANAGER',
+                active: true
+              },
+              1
+            );
+          }
         }
       }
     }
 
     // Step 3: Direct lookup via cluster_members/{uid}.userCode -> user_accounts/{userCode}
-    if (memberUserCode) {
+    if (memberUserCode && memberData?.active === true) {
       const byMemberCode = await tryDirectUserDoc(memberUserCode);
       if (byMemberCode) return byMemberCode;
     }
@@ -381,7 +450,7 @@ export const AccountService = {
     if (linkedDocSnap && linkedDocSnap.exists()) {
       const data = linkedDocSnap.data() || {};
       const resolvedCode = String(data.userCode || linkedDocSnap.id || cleanUid);
-      return mapFirestoreDocToUserAccount(
+      const acc = mapFirestoreDocToUserAccount(
         resolvedCode,
         {
           id: 1,
@@ -395,11 +464,15 @@ export const AccountService = {
           serverSyncToken: data.serverSyncToken || '',
           linkedUid: String(data.linkedUid || fbUser.uid),
           remoteServerId: String(data.linkedUid || fbUser.uid),
-          syncStatus: 'APPROVED_BY_MANAGER',
+          syncStatus: String(data.syncStatus || 'APPROVED_BY_MANAGER'),
           active: data.active !== false
         },
         1
       );
+      if (isEligibleAccountDoc(acc, data)) {
+        return acc;
+      }
+      return null;
     }
 
     // Step 6: If active cluster_members/{uid} exists (e.g. primary owner before user_accounts seeded)
@@ -590,12 +663,12 @@ export const AccountService = {
     const roleKey = resolveCanonicalRbacTier(account);
     const contactEmail = (account.phoneOrEmail || '').trim().toLowerCase();
     const explicitAuthEmail = (account.authEmail || '').trim().toLowerCase();
-    const corporateEmail = resolveCorporateAuthEmail(account.username, account.phoneOrEmail, account.userCode);
+    // Official authentication policy: register ONLY explicitly associated email addresses in email_directory.
+    // Never synthesize unverified corporate aliases from username or phone numbers.
     const emailsToRegister = Array.from(
-      new Set(
-        [contactEmail, explicitAuthEmail, corporateEmail].filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e))
-      )
+      new Set([contactEmail, explicitAuthEmail].filter((e) => isExplicitEmailAddress(e)))
     );
+    const isApproved = isAccountApprovedForAccess(account);
 
     let primaryEmailKey = '';
     for (const email of emailsToRegister) {
@@ -609,10 +682,11 @@ export const AccountService = {
             email,
             userCode: account.userCode,
             username: account.username,
+            fullName: account.fullName || account.username,
             roleKey,
             branch: normalizeRbacBranch(account.branch),
             permissions: account.permissions || 'صلاحية العرض',
-            active: account.active !== false,
+            active: isApproved,
             updatedAt: Date.now(),
             serverUpdatedAt: serverTimestamp()
           },
@@ -624,11 +698,7 @@ export const AccountService = {
     }
 
     const rawUid = (linkedUid || account.linkedUid || account.remoteServerId || '').trim();
-    const isGenuineUid =
-      rawUid.length >= 20 &&
-      !rawUid.startsWith('CLOUD-') &&
-      !rawUid.startsWith('SRV-') &&
-      !rawUid.startsWith('USR-');
+    const isGenuineUid = isGenuineFirebaseUid(rawUid);
     if (isGenuineUid && rawUid !== auth.currentUser.uid) {
       const cleanUid = safeId(rawUid, rawUid);
       const memberPath = `erp_clusters/${cluster}/cluster_members/${cleanUid}`;
@@ -643,7 +713,7 @@ export const AccountService = {
             roleKey,
             branch: normalizeRbacBranch(account.branch),
             permissions: account.permissions || 'صلاحية العرض',
-            active: account.active !== false,
+            active: isApproved,
             ...(primaryEmailKey ? { emailKey: primaryEmailKey } : {}),
             updatedAt: Date.now(),
             serverUpdatedAt: serverTimestamp()
@@ -738,11 +808,14 @@ export const AccountService = {
             const payload: Record<string, any> = {
               uid: cleanUid,
               emailKey,
+              email,
               roleKey: String(d.roleKey).trim(),
               active: true,
               updatedAt: Date.now()
             };
             if (typeof d.userCode === 'string') payload.userCode = d.userCode;
+            if (typeof d.username === 'string' && d.username.trim()) payload.username = d.username.trim();
+            if (typeof d.fullName === 'string' && d.fullName.trim()) payload.fullName = d.fullName.trim();
             if (typeof d.branch === 'string') payload.branch = d.branch;
             if (typeof d.permissions === 'string') payload.permissions = d.permissions;
             await setDoc(memberRef, payload, { merge: true });
@@ -1200,14 +1273,11 @@ export const AccountService = {
     try {
       const accounts = await this.getAllEmployees();
       for (const acc of accounts) {
-        if (!acc || acc.active === false || acc.syncStatus === 'PENDING_MANAGER_APPROVAL') continue;
+        if (!isAccountApprovedForAccess(acc)) continue;
         const uidCandidate = String(acc.linkedUid || acc.remoteServerId || '').trim();
-        const isFirebaseUid =
-          uidCandidate.length >= 20 &&
-          !uidCandidate.startsWith('CLOUD-') &&
-          !uidCandidate.startsWith('SRV-') &&
-          !uidCandidate.startsWith('USR-');
-        if (isFirebaseUid || (acc.phoneOrEmail && acc.phoneOrEmail.includes('@'))) {
+        const isFirebaseUid = isGenuineFirebaseUid(uidCandidate);
+        const hasExplicitEmail = isExplicitEmailAddress(acc.phoneOrEmail) || isExplicitEmailAddress(acc.authEmail);
+        if (isFirebaseUid || hasExplicitEmail) {
           await this.syncRbacDirectoryForAccount(acc, isFirebaseUid ? uidCandidate : null).catch(() => {});
         }
       }

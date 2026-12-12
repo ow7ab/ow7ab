@@ -127,7 +127,8 @@ class AuditRepairRegressionTest {
         val legitimateRes = repo.bindFirebaseUserSession(
             uid = "good-uid-222",
             email = "sara@pmp-paints.com",
-            displayName = "Sara Sales"
+            displayName = "Sara Sales",
+            isEmailVerified = true
         )
         assertTrue(legitimateRes is GoogleSignInBindingResult.Approved)
         val approved = (legitimateRes as GoogleSignInBindingResult.Approved).account

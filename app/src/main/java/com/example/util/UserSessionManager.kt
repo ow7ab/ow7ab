@@ -198,25 +198,74 @@ class UserSessionManager(
             // Check if there is already an explicit active local employee session in DeviceSessionStore
             val activeSessionUserCode = DeviceSessionStore.getActiveUserCode(appContext)
             val activeSessionUsername = DeviceSessionStore.getActiveUsername(appContext)
+            val cleanUid = uid.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "-").trim('-').take(100)
+            val clusterCode = com.example.data.remote.CloudErpSyncRepository.DEFAULT_CLUSTER
+            val cRef = firestore.collection("erp_clusters").document(clusterCode)
 
-            // 1. Look in linked_accounts collection by linkedUid
-            val linkedSnapshot = runCatching {
-                firestore.collection("linked_accounts")
-                    .whereEqualTo("linkedUid", uid)
-                    .get()
-                    .await()
-            }.getOrNull()
+            // 1. Primary path: resolve cluster_members/{uid} -> user_accounts/{userCode} (works for ALL active cluster roles)
+            val fbEmail = firebaseAuth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            val fbEmailVerified = firebaseAuth.currentUser?.isEmailVerified == true
+            val memberSnap = runCatching {
+                cRef.collection("cluster_members").document(cleanUid).get().await()
+            }.getOrNull()?.takeIf { it.exists() && !it.metadata.hasPendingWrites() }
 
-            // Prefer the document matching the currently active local userCode/username if multiple documents share a manager UID
-            val docs = linkedSnapshot?.documents.orEmpty()
-            val doc = docs.firstOrNull { d ->
-                val code = d.getString("userCode") ?: d.id
-                val uname = d.getString("username").orEmpty()
-                (activeSessionUserCode.isNotBlank() && code.equals(activeSessionUserCode, ignoreCase = true)) ||
-                    (activeSessionUsername.isNotBlank() && uname.equals(activeSessionUsername, ignoreCase = true))
-            } ?: docs.firstOrNull { d ->
-                // Only fall back to a document if no conflicting active local session is bound
-                activeSessionUserCode.isBlank()
+            var clusterUserDoc: com.google.firebase.firestore.DocumentSnapshot? = null
+            var clusterMemberActive = memberSnap?.getBoolean("active") == true
+            var resolvedClusterCode = memberSnap?.getString("userCode")?.trim().orEmpty()
+
+            if (memberSnap != null && !clusterMemberActive) {
+                Log.w(TAG, "Inactive cluster_members/$cleanUid detected on server; skipping profile activation")
+                return@withContext Result.success(null)
+            }
+
+            if (resolvedClusterCode.isNotBlank()) {
+                val safeUserDocId = resolvedClusterCode.replace(Regex("[^a-zA-Z0-9_\\-]"), "-").trim('-').take(100)
+                if (safeUserDocId.isNotBlank()) {
+                    clusterUserDoc = runCatching {
+                        cRef.collection("user_accounts").document(safeUserDocId).get().await()
+                    }.getOrNull()?.takeIf { it.exists() }
+                }
+            }
+
+            // 1b. Secondary cluster path: verified email_directory/{emailKey} -> user_accounts/{userCode}
+            if (clusterUserDoc == null && fbEmailVerified && fbEmail.contains("@")) {
+                val emailKey = com.example.data.remote.CloudErpSyncRepository.buildEmailDirectoryKey(fbEmail)
+                val dirSnap = runCatching {
+                    cRef.collection("email_directory").document(emailKey).get().await()
+                }.getOrNull()?.takeIf { it.exists() }
+                if (dirSnap != null && dirSnap.getBoolean("active") == true) {
+                    val dirCode = dirSnap.getString("userCode")?.trim().orEmpty()
+                    if (dirCode.isNotBlank()) {
+                        resolvedClusterCode = dirCode
+                        clusterMemberActive = true
+                        val safeUserDocId = dirCode.replace(Regex("[^a-zA-Z0-9_\\-]"), "-").trim('-').take(100)
+                        clusterUserDoc = runCatching {
+                            cRef.collection("user_accounts").document(safeUserDocId).get().await()
+                        }.getOrNull()?.takeIf { it.exists() }
+                    }
+                }
+            }
+
+            // 2. Fallback: look in legacy /linked_accounts collection by linkedUid
+            val doc = clusterUserDoc ?: run {
+                val linkedSnapshot = runCatching {
+                    firestore.collection("linked_accounts")
+                        .whereEqualTo("linkedUid", uid)
+                        .get()
+                        .await()
+                }.getOrNull()
+
+                // Prefer the document matching the currently active local userCode/username if multiple documents share a manager UID
+                val docs = linkedSnapshot?.documents.orEmpty()
+                docs.firstOrNull { d ->
+                    val code = d.getString("userCode") ?: d.id
+                    val uname = d.getString("username").orEmpty()
+                    (activeSessionUserCode.isNotBlank() && code.equals(activeSessionUserCode, ignoreCase = true)) ||
+                        (activeSessionUsername.isNotBlank() && uname.equals(activeSessionUsername, ignoreCase = true))
+                } ?: docs.firstOrNull {
+                    // Only fall back to a document if no conflicting active local session is bound
+                    activeSessionUserCode.isBlank()
+                }
             }
 
             val matchedUser: UserAccountEntity? = if (doc != null && doc.exists()) {
@@ -227,10 +276,18 @@ class UserSessionManager(
                 val branch = doc.getString("branch") ?: "فرع الخرطوم"
                 val permissions = doc.getString("permissions") ?: "الخزن,المبيعات"
                 val active = doc.getBoolean("active") ?: true
+                val deleted = doc.getBoolean("deleted") == true
+                val syncStatus = doc.getString("syncStatus")?.trim().orEmpty()
+                val docLinkedUid = doc.getString("linkedUid")?.trim().orEmpty()
                 val serverSyncToken = doc.getString("serverSyncToken") ?: ""
+                val phoneOrEmail = doc.getString("phoneOrEmail")?.trim().orEmpty().ifBlank { fbEmail }
 
-                if (!active) {
-                    Log.w(TAG, "Ignoring inactive Firestore linked_account ($userCode) for UID: $uid")
+                if (deleted || !active || com.example.data.remote.CloudErpSyncRepository.isBlockedAccountStatus(syncStatus)) {
+                    Log.w(TAG, "Ignoring inactive/blocked Firestore account ($userCode, status=$syncStatus, deleted=$deleted) for UID: $uid")
+                    return@withContext Result.success(null)
+                }
+                if (com.example.data.remote.CloudErpSyncRepository.isGenuineFirebaseUid(docLinkedUid) && docLinkedUid != uid) {
+                    Log.w(TAG, "UID mismatch on Firestore account ($userCode); skipping profile activation")
                     return@withContext Result.success(null)
                 }
 
@@ -243,15 +300,22 @@ class UserSessionManager(
                     ?: dao.getUserAccountsDirect().firstOrNull { it.userCode == userCode }
 
                 val updatedUser = if (existing != null) {
+                    val existingRemote = existing.remoteServerId.trim()
+                    val resolvedRemoteId = if (com.example.data.remote.CloudErpSyncRepository.isGenuineFirebaseUid(existingRemote)) {
+                        existingRemote
+                    } else {
+                        uid
+                    }
                     val entity = existing.copy(
                         userCode = userCode,
                         fullName = fullName,
                         username = username,
+                        phoneOrEmail = existing.phoneOrEmail.ifBlank { phoneOrEmail },
                         role = role,
                         branch = branch,
                         permissions = permissions,
                         serverSyncToken = serverSyncToken.ifBlank { existing.serverSyncToken },
-                        remoteServerId = existing.remoteServerId.ifBlank { uid },
+                        remoteServerId = resolvedRemoteId,
                         syncStatus = existing.syncStatus.ifBlank { "APPROVED_BY_MANAGER" },
                         active = active,
                         isCurrentSession = if (isSameAsActiveSession) existing.isCurrentSession else false
@@ -263,6 +327,7 @@ class UserSessionManager(
                         userCode = userCode,
                         fullName = fullName,
                         username = username,
+                        phoneOrEmail = phoneOrEmail,
                         role = role,
                         branch = branch,
                         permissions = permissions,
@@ -285,7 +350,7 @@ class UserSessionManager(
                 }
                 updatedUser
             } else {
-                Log.w(TAG, "No matching linked_accounts document found in Firestore for UID: $uid")
+                Log.w(TAG, "No matching cluster or linked_accounts document found in Firestore for UID: $uid")
                 null
             }
 
