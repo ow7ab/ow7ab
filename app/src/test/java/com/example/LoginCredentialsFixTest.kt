@@ -77,4 +77,27 @@ class LoginCredentialsFixTest {
         assertFalse(TreasuryBalanceNormalizer.isLocalDemoSeedMovement(realUserMovement))
         assertEquals("SDG", TreasuryBalanceNormalizer.resolveCanonicalCurrency("سوداني", "خزنة السودان"))
     }
+
+    @Test
+    fun cloudSyncRepositoryDoesNotFallbackBlankPasswordsTo1234OrDeleteDuringPull() {
+        val candidates = listOf(
+            java.io.File("app/src/main/java/com/example/data/remote/CloudErpSyncRepository.kt"),
+            java.io.File("../app/src/main/java/com/example/data/remote/CloudErpSyncRepository.kt")
+        )
+        val cloudFile = candidates.firstOrNull { it.exists() }
+            ?: error("Could not locate CloudErpSyncRepository.kt")
+        val content = cloudFile.readText(Charsets.UTF_8)
+
+        assertFalse(
+            "findAndAuthenticateUserInCloud must not default missing server password to 1234",
+            content.contains("?: \"1234\"")
+        )
+        val pullIdx = content.indexOf("private suspend fun internalPullAndMergeCloudUsers(")
+        assertTrue(pullIdx >= 0)
+        val pullSlice = content.substring(pullIdx, minOf(content.length, pullIdx + 3500))
+        assertFalse(
+            "Pull loop must not proactively delete Firestore documents based on local tombstone",
+            pullSlice.contains("doc.reference.delete()")
+        )
+    }
 }

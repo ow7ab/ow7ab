@@ -13,6 +13,7 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
 import com.example.BuildConfig
+import com.example.core.architecture.PmpAppVersionContract
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.SetOptions
@@ -413,7 +414,7 @@ class UpdateManager(private val context: Context) {
             expectedCode > installedCode ->
                 "يوجد تحديث معلّق (Build $expectedCode) لم يكتمل تثبيته من نظام أندرويد بعد (المثبت حالياً: Build $installedCode)."
             latestRemoteUpdate != null && latestRemoteUpdate.versionCode > installedCode ->
-                "تتوفر نسخة أحدث على السحابة: v${latestRemoteUpdate.versionName} (Build ${latestRemoteUpdate.versionCode} • ${latestRemoteUpdate.buildId.ifBlank { "CI" }})"
+                "تتوفر نسخة أحدث على السحابة: ${PmpAppVersionContract.formatVersionName(latestRemoteUpdate.versionName)} (Build ${latestRemoteUpdate.versionCode} • ${latestRemoteUpdate.buildId.ifBlank { "CI" }})"
             else ->
                 "تم التحقق بنجاح: الحزمة المثبتة أصلية وموقّعة وتطابق بصمة البناء ($installedBuildId)."
         }
@@ -668,7 +669,7 @@ class UpdateManager(private val context: Context) {
                         ) {
                             DeveloperUpdateLogger.info(
                                 "RealtimeSnapshot",
-                                "Candidate snapshot detected: v${info.versionName} (code=${info.versionCode}, status=${info.releaseStatus})"
+                                "Candidate snapshot detected: ${PmpAppVersionContract.formatVersionName(info.versionName)} (code=${info.versionCode}, status=${info.releaseStatus})"
                             )
                             onUpdateDetected(info)
                         }
@@ -725,7 +726,7 @@ class UpdateManager(private val context: Context) {
         ) {
             DeveloperUpdateLogger.warn(
                 "ReachabilityCheck",
-                "Skipped candidate v${candidate.versionName} (${candidate.versionCode}) with status=${candidate.releaseStatus}"
+                "Skipped candidate ${PmpAppVersionContract.formatVersionName(candidate.versionName)} (${candidate.versionCode}) with status=${candidate.releaseStatus}"
             )
             return@withContext null
         }
@@ -743,7 +744,7 @@ class UpdateManager(private val context: Context) {
                     if (!hasMatchingExpectedSize) {
                         DeveloperUpdateLogger.warn(
                             "ReachabilityCheck",
-                            "Skipped unversioned fallback $apkUrl for v${candidate.versionName} (code=${candidate.versionCode}): remote size (${probe.contentLengthBytes}) does not match expected size (${candidate.fileSize})"
+                            "Skipped unversioned fallback $apkUrl for ${PmpAppVersionContract.formatVersionName(candidate.versionName)} (code=${candidate.versionCode}): remote size (${probe.contentLengthBytes}) does not match expected size (${candidate.fileSize})"
                         )
                         continue
                     }
@@ -756,7 +757,7 @@ class UpdateManager(private val context: Context) {
                 }
                 DeveloperUpdateLogger.info(
                     "ReachabilityCheck",
-                    "Verified live APK for v${candidate.versionName} (code=${candidate.versionCode}) at $apkUrl ($resolvedSizeMb MB)"
+                    "Verified live APK for ${PmpAppVersionContract.formatVersionName(candidate.versionName)} (code=${candidate.versionCode}) at $apkUrl ($resolvedSizeMb MB)"
                 )
                 return@withContext candidate.copy(
                     downloadUrl = apkUrl,
@@ -767,7 +768,7 @@ class UpdateManager(private val context: Context) {
             } else {
                 DeveloperUpdateLogger.warn(
                     "ReachabilityCheck",
-                    "Probe failed for v${candidate.versionName} (code=${candidate.versionCode}) URL=$apkUrl -> ${probe.reason}"
+                    "Probe failed for ${PmpAppVersionContract.formatVersionName(candidate.versionName)} (code=${candidate.versionCode}) URL=$apkUrl -> ${probe.reason}"
                 )
             }
         }
@@ -805,7 +806,7 @@ class UpdateManager(private val context: Context) {
                 .await()
             DeveloperUpdateLogger.info(
                 "FirestoreRepair",
-                "Repaired unreachable Firestore metadata (v${staleCandidate.versionName} b${staleCandidate.versionCode}) -> restored published v${validPublishedBaseline.versionName} b${validPublishedBaseline.versionCode}"
+                "Repaired unreachable Firestore metadata (${PmpAppVersionContract.formatVersionName(staleCandidate.versionName)} b${staleCandidate.versionCode}) -> restored published ${PmpAppVersionContract.formatVersionName(validPublishedBaseline.versionName)} b${validPublishedBaseline.versionCode}"
             )
         }.onFailure { err ->
             DeveloperUpdateLogger.warn("FirestoreRepair", "Could not auto-repair stale Firestore doc: ${err.message}")
@@ -921,13 +922,13 @@ class UpdateManager(private val context: Context) {
                 if (verifiedReachable != null) {
                     DeveloperUpdateLogger.info(
                         "CheckForUpdates",
-                        "Verified reachable update: v${verifiedReachable.versionName} (code=${verifiedReachable.versionCode}, url=${verifiedReachable.downloadUrl})"
+                        "Verified reachable update: ${PmpAppVersionContract.formatVersionName(verifiedReachable.versionName)} (code=${verifiedReachable.versionCode}, url=${verifiedReachable.downloadUrl})"
                     )
                     return@withContext Result.success(verifiedReachable)
                 } else {
                     DeveloperUpdateLogger.warn(
                         "CheckForUpdates",
-                        "Skipping candidate v${candidate.versionName} (code=${candidate.versionCode}) because APK binary returned 404/unreachable."
+                        "Skipping candidate ${PmpAppVersionContract.formatVersionName(candidate.versionName)} (code=${candidate.versionCode}) because APK binary returned 404/unreachable."
                     )
                     if (candidate.versionCode > currentVersionCode) {
                         repairStaleFirestoreMetadataIfNeeded(
@@ -1022,11 +1023,11 @@ class UpdateManager(private val context: Context) {
                 val details = probeStatuses.take(3).joinToString(" | ")
                 DeveloperUpdateLogger.warn(
                     "ReleaseVerify",
-                    "Blocked publishing v${resolvedCandidate.versionName} (b${resolvedCandidate.versionCode}): APK unreachable ($details)"
+                    "Blocked publishing ${PmpAppVersionContract.formatVersionName(resolvedCandidate.versionName)} (b${resolvedCandidate.versionCode}): APK unreachable ($details)"
                 )
                 return@withContext Result.failure(
                     Exception(
-                        "تم إيقاف النشر لحماية المستخدمين: ملف التحديث للإصدار v${resolvedCandidate.versionName.removePrefix("v")} غير متاح بعد على خادم الإصدارات. يرجى التأكد من اكتمال بناء ورفع الإصدار أولاً."
+                        "تم إيقاف النشر لحماية المستخدمين: ملف التحديث للإصدار ${PmpAppVersionContract.formatVersionName(resolvedCandidate.versionName)} غير متاح بعد على خادم الإصدارات. يرجى التأكد من اكتمال بناء ورفع الإصدار أولاً."
                     )
                 )
             }
@@ -1056,7 +1057,7 @@ class UpdateManager(private val context: Context) {
 
             DeveloperUpdateLogger.info(
                 "ReleaseVerify",
-                "Remote release verified before publish: v${verifiedInfo.versionName} (code=${verifiedInfo.versionCode}, buildId=${verifiedInfo.buildId}, url=$verifiedWorkingUrl, installed=$installedCode)"
+                "Remote release verified before publish: ${PmpAppVersionContract.formatVersionName(verifiedInfo.versionName)} (code=${verifiedInfo.versionCode}, buildId=${verifiedInfo.buildId}, url=$verifiedWorkingUrl, installed=$installedCode)"
             )
             Result.success(verifiedInfo)
         } catch (e: Exception) {
@@ -1241,7 +1242,7 @@ class UpdateManager(private val context: Context) {
 
             UpdateInfo(
                 versionCode = parsedCode,
-                versionName = tagName.ifBlank { "v${parsedCode}.0" },
+                versionName = tagName.takeIf { it.isNotBlank() }?.let { PmpAppVersionContract.formatVersionName(it) } ?: "v${parsedCode}.0",
                 downloadUrl = apkDownloadUrl,
                 releaseNotes = body,
                 isMandatory = false,
@@ -1565,7 +1566,7 @@ class UpdateManager(private val context: Context) {
             }
 
             onProgress(100, "اكتمل نشر التحديث السحابي بنجاح (100%)")
-            DeveloperUpdateLogger.info("PublishFirestore", "Published v${verifiedInfo.versionName} across $writtenPaths primary paths")
+            DeveloperUpdateLogger.info("PublishFirestore", "Published ${PmpAppVersionContract.formatVersionName(verifiedInfo.versionName)} across $writtenPaths primary paths")
             Result.success(
                 verifiedInfo.copy(
                     downloadUrl = resolvedUrl,

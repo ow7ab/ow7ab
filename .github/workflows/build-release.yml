@@ -9,17 +9,17 @@ on:
   workflow_dispatch:
     inputs:
       version_code:
-        description: "رقم البناء الجديد (versionCode) - يزيد تلقائياً إذا كان مستخدماً مسبقاً"
-        required: true
-        default: "22"
-      version_name:
-        description: "اسم الإصدار (versionName) مثل 0.0.1"
-        required: true
-        default: "0.0.1"
-      release_notes:
-        description: "ملاحظات التحديث التي ستظهر للمستخدمين وعلى الموقع الرسمي"
+        description: "رقم البناء الجديد (versionCode) - اختياري؛ يُحسب تلقائياً بزيادة +1 فوق أعلى بناء منشور"
         required: false
-        default: "إصدار v0.0.1 (بناء 22): تحسين ألوان الأزرار والنصوص وتنظيم القوائم والواجهة في الويب وسطح المكتب وتوحيد رقم الإصدار للأندرويد والويندوز."
+        default: ""
+      version_name:
+        description: "اسم الإصدار (versionName) بصيغة vMAJOR.MINOR.PATCH - اختياري؛ يُحسب تلقائياً بقاعدة Base-10"
+        required: false
+        default: ""
+      release_notes:
+        description: "ملاحظات التحديث التي ستظهر للمستخدمين وعلى الموقع الرسمي (اختياري)"
+        required: false
+        default: ""
       public_base_url:
         description: "رابط الاستضافة العامة الاختياري (يُستخدم GitHub Pages تلقائياً عند تركه فارغاً)"
         required: false
@@ -514,142 +514,17 @@ jobs:
           INPUT_PUBLIC_BASE_URL: ${{ github.event.inputs.public_base_url || github.event.client_payload.public_base_url }}
         run: |
           set -euo pipefail
-          python3 - << 'PYEOF'
-          import json
-          import os
-          import re
-          import urllib.request
-          from datetime import datetime, timezone
-
-          repo = os.environ.get("GITHUB_REPOSITORY", "ow7ab/ow7ab")
-          owner, repo_name = (repo.split("/", 1) + ["ow7ab"])[:2]
-          git_sha_full = os.environ.get("GITHUB_SHA", "")
-          git_commit = git_sha_full[:8] if git_sha_full else "9a8b7c6d"
-          published_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-          # 1. Read configured versionCode and versionName from app/build.gradle.kts
-          gradle_code = 22
-          gradle_name = "0.0.1"
-          if os.path.exists("app/build.gradle.kts"):
-              try:
-                  with open("app/build.gradle.kts", "r", encoding="utf-8") as gf:
-                      gradle_text = gf.read()
-                  m_code = re.search(r"versionCode\s*=\s*(\d+)", gradle_text)
-                  m_name = re.search(r'versionName\s*=\s*"([^"]+)"', gradle_text)
-                  if m_code:
-                      gradle_code = int(m_code.group(1))
-                  if m_name:
-                      gradle_name = m_name.group(1).strip()
-              except Exception:
-                  pass
-
-          # 2. Read last published versionCode from version.json
-          existing_code = 20
-          existing_name = "v20.0"
-          if os.path.exists("version.json"):
-              try:
-                  with open("version.json", "r", encoding="utf-8") as f:
-                      prev = json.load(f)
-                      existing_code = int(prev.get("versionCode", 20))
-                      existing_name = str(prev.get("versionName", "v20.0")).strip()
-              except Exception:
-                  existing_code = 20
-
-          # 3. Query GitHub Releases API to discover highest already-published versionCode
-          highest_github_release_code = existing_code
-          gh_token = os.environ.get("GITHUB_TOKEN", "").strip()
-          try:
-              req = urllib.request.Request(
-                  f"https://api.github.com/repos/{repo}/releases?per_page=30",
-                  headers={
-                      "Accept": "application/vnd.github+json",
-                      "User-Agent": "PMP-Paints-Release-Pipeline",
-                      **({"Authorization": f"Bearer {gh_token}"} if gh_token else {}),
-                  },
-              )
-              with urllib.request.urlopen(req, timeout=10) as resp:
-                  if resp.status == 200:
-                      releases_data = json.loads(resp.read().decode("utf-8"))
-                      if isinstance(releases_data, list):
-                          for rel in releases_data:
-                              if not isinstance(rel, dict):
-                                  continue
-                              if rel.get("draft") or rel.get("prerelease"):
-                                  continue
-                              rel_tag = str(rel.get("tag_name", "")).strip()
-                              if rel_tag.startswith("desktop-"):
-                                  continue
-                              title_and_body = f"{rel.get('name', '')} {rel.get('body', '')}"
-                              for m in re.finditer(r"(?:Build|versionCode)\s*[:=`#]*\s*(\d+)", title_and_body, re.IGNORECASE):
-                                  code_val = int(m.group(1))
-                                  if 1 <= code_val < 100000 and code_val > highest_github_release_code:
-                                      highest_github_release_code = code_val
-                              for asset in rel.get("assets", []) or []:
-                                  aname = str(asset.get("name", ""))
-                                  am = re.search(r"-b(\d+)\.apk", aname, re.IGNORECASE)
-                                  if am:
-                                      code_val = int(am.group(1))
-                                      if code_val > highest_github_release_code:
-                                          highest_github_release_code = code_val
-          except Exception as exc:
-              print(f"Note: GitHub Releases lookup skipped or unavailable ({exc}); using repository metadata.")
-
-          highest_published_code = max(existing_code, highest_github_release_code)
-          v_code_str = os.environ.get("INPUT_VERSION_CODE", "").strip()
-          v_name_str = os.environ.get("INPUT_VERSION_NAME", "").strip()
-          notes_str = os.environ.get("INPUT_RELEASE_NOTES", "").strip()
-          public_base = os.environ.get("INPUT_PUBLIC_BASE_URL", "").strip().rstrip("/")
-
-          # Monotonically increasing versionCode strategy:
-          # Ensure new release versionCode is strictly greater than any previously published release
-          if not v_code_str:
-              v_code = max(gradle_code, highest_published_code + 1, 22)
-          else:
-              requested_code = int(v_code_str)
-              v_code = max(requested_code, highest_published_code + 1) if requested_code <= highest_published_code else requested_code
-
-          if v_code <= 0:
-              raise SystemExit(f"Invalid versionCode: {v_code}")
-
-          if not v_name_str or (v_code_str and int(v_code_str) != v_code):
-              if gradle_name:
-                  v_name_str = gradle_name
-              else:
-                  v_name_str = "0.0.1"
-
-          v_clean = v_name_str.lstrip("vV").strip()
-
-          if not notes_str:
-              notes_str = f"إصدار PMP PAINTS v{v_clean} (بناء #{v_code} - Commit {git_commit}): تحديث رسمي موقّع ومتحقق منه عبر GitHub Actions."
-
-          build_id = f"PMP-v{v_clean}-b{v_code}-{git_commit}"
-          apk_filename = f"pmp-paints-v{v_clean}-b{v_code}.apk"
-
-          if not public_base:
-              public_base = f"https://{owner}.github.io/{repo_name}"
-
-          pages_download_url = f"{public_base}/{apk_filename}"
-          github_release_url = f"https://github.com/{repo}/releases/download/v{v_clean}/{apk_filename}"
-          primary_download_url = github_release_url
-
-          env_path = os.environ["GITHUB_ENV"]
-          with open(env_path, "a", encoding="utf-8") as env_file:
-              env_file.write(f"V_CODE={v_code}\n")
-              env_file.write(f"V_NAME={v_name_str}\n")
-              env_file.write(f"V_TAG=v{v_clean}\n")
-              env_file.write(f"GIT_COMMIT_SHORT={git_commit}\n")
-              env_file.write(f"PUBLISHED_AT_UTC={published_at}\n")
-              env_file.write(f"BUILD_ID={build_id}\n")
-              env_file.write(f"APK_FILENAME={apk_filename}\n")
-              env_file.write(f"PRIMARY_DOWNLOAD_URL={primary_download_url}\n")
-              env_file.write(f"PAGES_DOWNLOAD_URL={pages_download_url}\n")
-              env_file.write(f"GITHUB_RELEASE_URL={github_release_url}\n")
-
-          with open("/tmp/release_notes.txt", "w", encoding="utf-8") as nf:
-              nf.write(notes_str)
-
-          print(f"Resolved Monotonic Build Identity: {build_id} (versionCode={v_code}, versionName={v_name_str}) -> {apk_filename}")
-          PYEOF
+          python3 scripts/version_manager.py resolve \
+            --repo "${GITHUB_REPOSITORY}" \
+            --gradle-file "app/build.gradle.kts" \
+            --version-json "version.json" \
+            --history-json "public/releases-history.json" \
+            --requested-code "${INPUT_VERSION_CODE}" \
+            --requested-name "${INPUT_VERSION_NAME}" \
+            --release-notes "${INPUT_RELEASE_NOTES}" \
+            --public-base-url "${INPUT_PUBLIC_BASE_URL}" \
+            --notes-file "/tmp/release_notes.txt" \
+            --write-github-env
 
       - name: Set up Node.js 22 (For Firebase Emulators & Unified Web Build)
         if: env.WEBSITE_ONLY != 'true'
@@ -753,8 +628,10 @@ jobs:
             exit 1
           fi
 
-          AAB_FILENAME="pmp-paints-v${V_NAME#v}-b${V_CODE}.aab"
-          echo "AAB_FILENAME=${AAB_FILENAME}" >> "$GITHUB_ENV"
+          if [ -z "${AAB_FILENAME:-}" ]; then
+            AAB_FILENAME="pmp-paints-v${V_NAME#v}-b${V_CODE}.aab"
+            echo "AAB_FILENAME=${AAB_FILENAME}" >> "$GITHUB_ENV"
+          fi
 
           mkdir -p release_out public
           cp "$APK_SOURCE" "release_out/${APK_FILENAME}"
@@ -932,10 +809,35 @@ jobs:
               json.dump(history_doc, hf, ensure_ascii=False, indent=2)
               hf.write("\n")
 
+          prev_v_name = os.environ.get("PREV_V_NAME", "")
+          prev_v_code = os.environ.get("PREV_V_CODE", "")
+          body_lines = [
+              "### تحديث PMP PAINTS السحابي المعتمد",
+              "",
+              release_notes,
+              "",
+              "#### تفاصيل الإصدار والتحقق",
+              f"- **الإصدار (versionName):** `{normalized_version_name}`",
+              f"- **رقم البناء (versionCode):** `{v_code}`",
+          ]
+          if prev_v_name and prev_v_code:
+              body_lines.append(f"- **الترقية من:** `{prev_v_name}` (Build `{prev_v_code}`)")
+          body_lines.extend([
+              f"- **معرّف البناء (Build ID):** `{build_id}`",
+              f"- **Git Commit SHA:** `{git_commit}`",
+              f"- **تاريخ النشر (UTC):** `{published_at}`",
+              f"- **الحجم:** `{file_size_mb:.2f} MB` (`{file_size_bytes} bytes`)",
+              f"- **بصمة الملف (SHA-256):** `{sha256}`",
+              f"- **بصمة شهادة التوقيع (Cert SHA-256):** `{cert_sha256}`",
+          ])
+          with open("/tmp/release_notes_full.txt", "w", encoding="utf-8") as rnf:
+              rnf.write("\n".join(body_lines) + "\n")
+
           # Validate JSON round-trip
           with open("release_out/version.json", "r", encoding="utf-8") as check_f:
               verified = json.load(check_f)
               assert verified["versionCode"] == v_code
+              assert verified["versionName"] == normalized_version_name
               assert verified["apkSha256"] == sha256
               assert verified["apkSize"] == file_size_bytes
               assert verified["releaseStatus"] == "PUBLISHED"
@@ -950,16 +852,7 @@ jobs:
         with:
           tag_name: ${{ env.V_TAG }}
           name: "PMP PAINTS ${{ env.V_TAG }} (Build ${{ env.V_CODE }} • ${{ env.GIT_COMMIT_SHORT }})"
-          body: |
-            ### تحديث PMP PAINTS السحابي المعتمد
-            - **الإصدار (versionName):** `${{ env.V_NAME }}`
-            - **رقم البناء (versionCode):** `${{ env.V_CODE }}`
-            - **معرّف البناء (Build ID):** `${{ env.BUILD_ID }}`
-            - **Git Commit SHA:** `${{ env.GIT_COMMIT_SHORT }}`
-            - **تاريخ النشر (UTC):** `${{ env.PUBLISHED_AT_UTC }}`
-            - **الحجم:** `${{ env.APK_SIZE_MB }} MB` (`${{ env.APK_SIZE_BYTES }} bytes`)
-            - **بصمة الملف (SHA-256):** `${{ env.APK_SHA256 }}`
-            - **بصمة شهادة التوقيع (Cert SHA-256):** `${{ env.KEYSTORE_CERT_SHA256 }}`
+          body_path: /tmp/release_notes_full.txt
           draft: false
           prerelease: false
           files: |
@@ -1046,5 +939,25 @@ jobs:
         continue-on-error: true
         uses: actions/deploy-pages@v4
 
-
-
+      - name: Persist Bumped Version Metadata to Repository
+        if: github.event_name != 'pull_request' && env.WEBSITE_ONLY != 'true' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 scripts/version_manager.py update-gradle \
+            --version-code "${V_CODE}" \
+            --version-name "${V_NAME}" \
+            --gradle-file "app/build.gradle.kts"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/build.gradle.kts version.json public/version.json public/releases-history.json
+          if git diff --cached --quiet; then
+            echo "Version metadata already up to date in repository."
+          else
+            git commit -m "chore(release): bump version to ${V_TAG} (Build ${V_CODE}) [skip ci]"
+            git pull --rebase origin main
+            git push origin HEAD:main
+            echo "Persisted ${V_TAG} (Build ${V_CODE}) to main branch."
+          fi

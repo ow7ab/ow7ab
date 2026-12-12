@@ -2080,7 +2080,8 @@ class PmpRepository(
     suspend fun bindFirebaseUserSession(
         uid: String,
         email: String?,
-        displayName: String?
+        displayName: String?,
+        isEmailVerified: Boolean = false
     ): GoogleSignInBindingResult {
         val cleanEmail = email?.trim()?.lowercase(Locale.ROOT).orEmpty()
         if (uid.isBlank() || cleanEmail.isBlank()) {
@@ -2090,14 +2091,19 @@ class PmpRepository(
         val allUsers = dao.getAllUserAccounts().first()
         val isPrimaryManagerEmail = cleanEmail == "oaw7ab@gmail.com" || cleanEmail == "admin@pmp-paints.com"
 
-        // Strictly match by registered email (or matching primary manager account ONLY when its email is empty or matches)
+        // Strictly match by registered email (or matching primary manager account ONLY when email is blank,
+        // or when Firebase verified the owner email and the seeded default admin doc holds admin@pmp-paints.com)
         val existing = allUsers.firstOrNull { user ->
             val userEmail = user.phoneOrEmail.trim().lowercase(Locale.ROOT)
             val exactEmailMatch = userEmail.isNotBlank() && userEmail == cleanEmail
-            val primaryAdminBlankEmailMatch = isPrimaryManagerEmail &&
-                (user.userCode == "USR-HQ-001" || user.userCode == "USR-ADMIN") &&
-                userEmail.isBlank()
-            exactEmailMatch || primaryAdminBlankEmailMatch
+            val isKnownAdminCode = user.userCode == "USR-HQ-001" ||
+                user.userCode == "USR-ADMIN" ||
+                user.userCode == "USR-PMP-001"
+            val primaryAdminMatch = isPrimaryManagerEmail && isKnownAdminCode && (
+                userEmail.isBlank() ||
+                    (isEmailVerified && userEmail == "admin@pmp-paints.com")
+                )
+            exactEmailMatch || primaryAdminMatch
         }
 
         // Strict whitelist: reject unregistered, deleted, inactive, or pending accounts with ZERO DB mutations

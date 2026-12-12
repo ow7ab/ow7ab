@@ -1862,61 +1862,32 @@ abstract class PmpDatabase : RoomDatabase() {
                 instance
             }
         }
-    }
 
-    private class DatabaseCallback(private val appContext: Context) : Callback() {
-        override fun onCreate(db: SupportSQLiteDatabase) {
-            super.onCreate(db)
-            dbCallbackScope.launch {
-                dbCallbackMutex.withLock {
-                    try {
-                        DeletedAccountsRegistry.init(appContext)
-                        DeletedRecordsRegistry.init(appContext)
-                        INSTANCE?.let { database ->
-                            val dao = database.pmpDao()
-                            val labDao = database.labDao()
-                            DeletedRecordsRegistry.syncWithDao(dao)
-                            val restored = DatabaseBackupManager.restoreIfEmpty(appContext, dao, labDao)
-                            if (!restored) {
-                                seedInitialData(dao, database.erpInventoryDao())
-                            } else {
-                                seedDefaultPackagingRulesIfEmpty(database.erpInventoryDao())
-                            }
-                            purgeTombstonedRecordsLocally(dao)
-                            seedDefaultChartOfAccountsIfEmpty(database.erpAccountingDao())
-                            DatabaseBackupManager.saveLocalSnapshot(appContext, dao, labDao)
-                        }
-                    } catch (t: Throwable) {
-                        Log.e("PmpDatabase", "Error in DatabaseCallback.onCreate", t)
-                    }
-                }
-            }
-        }
-
-        override fun onOpen(db: SupportSQLiteDatabase) {
-            super.onOpen(db)
-            runCatching {
-                repairSchemaForRoomValidation(db)
-            }
-            dbCallbackScope.launch {
-                dbCallbackMutex.withLock {
-                    try {
-                        DeletedAccountsRegistry.init(appContext)
-                        DeletedRecordsRegistry.init(appContext)
-                        INSTANCE?.let { database ->
-                            val dao = database.pmpDao()
-                            val labDao = database.labDao()
-                            DeletedRecordsRegistry.syncWithDao(dao)
-                            DatabaseBackupManager.restoreIfEmpty(appContext, dao, labDao)
-                            purgeTombstonedRecordsLocally(dao)
+        /**
+         * Ensures backup restoration, tombstone cleanup, and default account seeding have finished.
+         * Safe to call before first-launch credential lookup to eliminate async callback races.
+         */
+        suspend fun ensureSeeded(context: Context) {
+            val appContext = context.applicationContext
+            val database = getDatabase(appContext)
+            dbCallbackMutex.withLock {
+                try {
+                    DeletedAccountsRegistry.init(appContext)
+                    DeletedRecordsRegistry.init(appContext)
+                    val dao = database.pmpDao()
+                    val labDao = database.labDao()
+                    DeletedRecordsRegistry.syncWithDao(dao)
+                    if (dao.getUserAccountCount() == 0) {
+                        val restored = DatabaseBackupManager.restoreIfEmpty(appContext, dao, labDao)
+                        if (!restored) {
                             seedDefaultUsersIfEmpty(dao)
-                            seedDefaultPackagingRulesIfEmpty(database.erpInventoryDao())
-                            seedDefaultChartOfAccountsIfEmpty(database.erpAccountingDao())
-                            DatabaseBackupManager.saveLocalSnapshot(appContext, dao, labDao)
                         }
-                    } catch (t: Throwable) {
-                        Log.e("PmpDatabase", "Error in DatabaseCallback.onOpen", t)
+                        purgeTombstonedRecordsLocally(dao)
+                        seedDefaultUsersIfEmpty(dao)
+                        DatabaseBackupManager.saveLocalSnapshot(appContext, dao, labDao)
                     }
+                } catch (t: Throwable) {
+                    Log.w("PmpDatabase", "ensureSeeded warning: ${t.message}")
                 }
             }
         }
@@ -1992,7 +1963,64 @@ abstract class PmpDatabase : RoomDatabase() {
                 }
             }
         }
+    }
 
+    private class DatabaseCallback(private val appContext: Context) : Callback() {
+        override fun onCreate(db: SupportSQLiteDatabase) {
+            super.onCreate(db)
+            dbCallbackScope.launch {
+                dbCallbackMutex.withLock {
+                    try {
+                        DeletedAccountsRegistry.init(appContext)
+                        DeletedRecordsRegistry.init(appContext)
+                        INSTANCE?.let { database ->
+                            val dao = database.pmpDao()
+                            val labDao = database.labDao()
+                            DeletedRecordsRegistry.syncWithDao(dao)
+                            val restored = DatabaseBackupManager.restoreIfEmpty(appContext, dao, labDao)
+                            if (!restored) {
+                                seedInitialData(dao, database.erpInventoryDao())
+                            } else {
+                                seedDefaultPackagingRulesIfEmpty(database.erpInventoryDao())
+                            }
+                            purgeTombstonedRecordsLocally(dao)
+                            seedDefaultChartOfAccountsIfEmpty(database.erpAccountingDao())
+                            DatabaseBackupManager.saveLocalSnapshot(appContext, dao, labDao)
+                        }
+                    } catch (t: Throwable) {
+                        Log.e("PmpDatabase", "Error in DatabaseCallback.onCreate", t)
+                    }
+                }
+            }
+        }
+
+        override fun onOpen(db: SupportSQLiteDatabase) {
+            super.onOpen(db)
+            runCatching {
+                repairSchemaForRoomValidation(db)
+            }
+            dbCallbackScope.launch {
+                dbCallbackMutex.withLock {
+                    try {
+                        DeletedAccountsRegistry.init(appContext)
+                        DeletedRecordsRegistry.init(appContext)
+                        INSTANCE?.let { database ->
+                            val dao = database.pmpDao()
+                            val labDao = database.labDao()
+                            DeletedRecordsRegistry.syncWithDao(dao)
+                            DatabaseBackupManager.restoreIfEmpty(appContext, dao, labDao)
+                            purgeTombstonedRecordsLocally(dao)
+                            seedDefaultUsersIfEmpty(dao)
+                            seedDefaultPackagingRulesIfEmpty(database.erpInventoryDao())
+                            seedDefaultChartOfAccountsIfEmpty(database.erpAccountingDao())
+                            DatabaseBackupManager.saveLocalSnapshot(appContext, dao, labDao)
+                        }
+                    } catch (t: Throwable) {
+                        Log.e("PmpDatabase", "Error in DatabaseCallback.onOpen", t)
+                    }
+                }
+            }
+        }
 
         private suspend fun seedDefaultPackagingRulesIfEmpty(invDao: ErpInventoryDao) {
             if (invDao.getPackagingRulesDirect().isEmpty()) {

@@ -148,13 +148,15 @@ class UserSessionManager(
                 _sessionEventFlow.value = event
                 sessionListeners.forEach { runCatching { it(event) } }
 
-                scope.launch {
-                    isAuthTransitioning.value = true
-                    authTransitionMessage.value = "جارٍ استيراد الملف الشخصي والصلاحيات المعتمدة..."
-                    try {
-                        fetchAndSyncUserProfileFromFirestore(currentUid)
-                    } finally {
-                        isAuthTransitioning.value = false
+                if (!suppressDestructiveResetOnSwitch) {
+                    scope.launch {
+                        isAuthTransitioning.value = true
+                        authTransitionMessage.value = "جارٍ استيراد الملف الشخصي والصلاحيات المعتمدة..."
+                        try {
+                            fetchAndSyncUserProfileFromFirestore(currentUid)
+                        } finally {
+                            isAuthTransitioning.value = false
+                        }
                     }
                 }
             }

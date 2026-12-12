@@ -14,6 +14,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.core.architecture.PmpAppVersionContract
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -207,10 +208,11 @@ object UpdateNotificationHelper {
             markVersionNotified(appContext, versionCode)
             _fcmUpdateSignal.value = versionCode
 
+            val formattedVersion = PmpAppVersionContract.formatVersionName(versionName)
             if (!hasNotificationPermission(appContext)) {
                 DeveloperUpdateLogger.info(
                     "Notification",
-                    "Skipped system notification for v$versionName (code=$versionCode): POST_NOTIFICATIONS permission not granted."
+                    "Skipped system notification for $formattedVersion (code=$versionCode): POST_NOTIFICATIONS permission not granted."
                 )
                 return
             }
@@ -239,7 +241,7 @@ object UpdateNotificationHelper {
             val cleanSummary = sanitizeUserFacingReleaseNotes(releaseNotes)
             val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_pmp_emblem)
-                .setContentTitle("تحديث جديد متاح (${versionName.removePrefix("v")})")
+                .setContentTitle("تحديث جديد متاح ($formattedVersion)")
                 .setContentText(cleanSummary)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(cleanSummary))
                 .setPriority(if (isMandatory) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
@@ -256,7 +258,7 @@ object UpdateNotificationHelper {
                 return@runCatching
             }
             NotificationManagerCompat.from(appContext).notify(NOTIFICATION_ID, notification)
-            DeveloperUpdateLogger.info("Notification", "Dispatched update notification for v$versionName (code=$versionCode)")
+            DeveloperUpdateLogger.info("Notification", "Dispatched update notification for $formattedVersion (code=$versionCode)")
         }.onFailure { err ->
             DeveloperUpdateLogger.warn("Notification", "Failed to show update notification: ${err.message}")
         }

@@ -1050,19 +1050,20 @@ class CloudErpSyncRepository(
                 (ownerUid.isNotBlank() && ownerUid == cleanUid)
 
             if (canBootstrapAdmin) {
-                val adminCode = account?.let { safeId(it.userCode, "USR-ADMIN") } ?: "USR-ADMIN"
-                memberRef.set(
-                    mapOf(
-                        "uid" to cleanUid,
-                        "userCode" to adminCode,
-                        "roleKey" to "ADMIN",
-                        "branch" to "ALL",
-                        "permissions" to (account?.permissions ?: ""),
-                        "active" to true,
-                        "updatedAt" to System.currentTimeMillis()
-                    ),
-                    SetOptions.merge()
-                ).await()
+                val adminCode = account?.let { safeId(it.userCode, "USR-PMP-001") } ?: "USR-PMP-001"
+                val adminPayload = buildMap<String, Any> {
+                    put("uid", cleanUid)
+                    put("userCode", adminCode)
+                    put("roleKey", "ADMIN")
+                    put("branch", "ALL")
+                    put("permissions", account?.permissions ?: "")
+                    put("active", true)
+                    put("updatedAt", System.currentTimeMillis())
+                    if (resolvedEmail.contains("@")) {
+                        put("email", resolvedEmail)
+                    }
+                }
+                memberRef.set(adminPayload, SetOptions.merge()).await()
                 if (!ownerExists && isVerifiedBootstrapEmail) {
                     runCatching {
                         ownerRef.set(
@@ -1536,8 +1537,7 @@ class CloudErpSyncRepository(
 
                 val isExplicitlyDeleted = doc.getBoolean("deleted") == true
                 if (isExplicitlyDeleted || DeletedAccountsRegistry.isDeleted(code, uname, email)) {
-                    // Proactively purge zombie document from cloud so no other devices resurrect it
-                    runCatching { doc.reference.delete() }
+                    // Skip tombstoned accounts locally without performing destructive server deletes during pull
                     continue
                 }
 
@@ -1573,7 +1573,7 @@ class CloudErpSyncRepository(
                     phoneOrEmail = email.ifBlank { existing?.phoneOrEmail ?: "" },
                     pinOrPassword = doc.getString("pinOrPassword")?.trim()?.takeIf { it.isNotBlank() }
                         ?: existing?.pinOrPassword?.trim()?.takeIf { it.isNotBlank() }
-                        ?: "1234",
+                        ?: "",
                     role = doc.getString("role") ?: existing?.role ?: "محاسب خزنة ومبيعات",
                     branch = doc.getString("branch") ?: existing?.branch ?: "فرع السودان (SD-001)",
                     permissions = doc.getString("permissions") ?: existing?.permissions ?: "",
@@ -1748,22 +1748,31 @@ class CloudErpSyncRepository(
         // Bootstrap admin email recovery if user_accounts collection is readable as member/admin
         val isVerifiedBootstrap = isEmailVerified &&
             (cleanEmail == "oaw7ab@gmail.com" || cleanEmail == "admin@pmp-paints.com")
+        var bootstrapMemberAuthorized = false
         if (matchedUserDoc == null && isVerifiedBootstrap) {
-            runCatching { ensureOwnClusterMemberRegistration(cleanCluster, null, fbUid, cleanEmail, requireServer = true) }
+            val bootstrapAccess = runCatching {
+                ensureOwnClusterMemberRegistration(cleanCluster, null, fbUid, cleanEmail, requireServer = true)
+            }.getOrNull()
+            if (bootstrapAccess?.isAuthorized == true) {
+                bootstrapMemberAuthorized = true
+                serverResponded = true
+            }
             val accListRes = runCatching { cRef.collection("user_accounts").get(Source.SERVER).await() }
             if (accListRes.isSuccess) {
                 serverResponded = true
                 matchedUserDoc = accListRes.getOrNull()?.documents?.firstOrNull { d ->
                     val em = d.safeString("phoneOrEmail")?.trim()?.lowercase(Locale.ROOT).orEmpty()
                     val code = d.safeString("userCode") ?: d.id
-                    em == cleanEmail || (em.isBlank() && (code == "USR-HQ-001" || code == "USR-ADMIN"))
+                    em == cleanEmail ||
+                        ((em.isBlank() || em == "admin@pmp-paints.com") &&
+                            (code == "USR-HQ-001" || code == "USR-ADMIN" || code == "USR-PMP-001"))
                 }
             }
         }
 
         // If server explicitly responded and confirmed NO active whitelisted entry exists -> reject cleanly
         val dirActive = dirSnap?.safeBoolean("active") == true
-        val memberActive = memberSnap?.safeBoolean("active") == true
+        val memberActive = (memberSnap?.safeBoolean("active") == true) || bootstrapMemberAuthorized
         if (matchedUserDoc != null && matchedUserDoc!!.exists()) {
             val doc = matchedUserDoc!!
             val docEmail = doc.safeString("phoneOrEmail")?.trim()?.lowercase(Locale.ROOT).orEmpty()
@@ -1771,7 +1780,7 @@ class CloudErpSyncRepository(
             val docUname = doc.safeString("username").orEmpty()
             val isDeleted = doc.getBoolean("deleted") == true ||
                 DeletedAccountsRegistry.isDeleted(docCode, docUname, docEmail.ifBlank { cleanEmail })
-            val isActive = doc.safeBoolean("active") == true
+            val isActive = doc.safeBoolean("active") != false
             val syncStatus = doc.safeString("syncStatus").orEmpty()
             val emailMatches = docEmail.isBlank() || docEmail == cleanEmail || isVerifiedBootstrap
 
@@ -1792,6 +1801,12 @@ class CloudErpSyncRepository(
                     account = hydrated
                 )
             }
+            if (isVerifiedBootstrap && memberActive) {
+                return@withContext CloudGoogleWhitelistResult(
+                    serverChecked = true,
+                    isWhitelistedAndActive = true
+                )
+            }
         } else if (dirActive || memberActive) {
             val hydrated = pullSingleUserAccountFromCloud(cleanCluster, dao, fbUid, cleanEmail)
             if (hydrated != null && hydrated.active && hydrated.syncStatus != "PENDING_MANAGER_APPROVAL") {
@@ -1799,6 +1814,12 @@ class CloudErpSyncRepository(
                     serverChecked = true,
                     isWhitelistedAndActive = true,
                     account = hydrated
+                )
+            }
+            if (isVerifiedBootstrap && memberActive) {
+                return@withContext CloudGoogleWhitelistResult(
+                    serverChecked = true,
+                    isWhitelistedAndActive = true
                 )
             }
         }
@@ -1903,7 +1924,7 @@ class CloudErpSyncRepository(
             val uname = doc.safeString("username")?.ifBlank { cleanEmail.substringBefore("@") } ?: userCode.lowercase()
             val docEmail = doc.safeString("phoneOrEmail")?.trim().orEmpty()
             val email = docEmail.ifBlank { cleanEmail }
-            val isActive = doc.safeBoolean("active") == true
+            val isActive = doc.safeBoolean("active") != false
             val syncStatus = doc.safeString("syncStatus")?.ifBlank { "APPROVED_BY_MANAGER" } ?: "APPROVED_BY_MANAGER"
             val isDeleted = doc.getBoolean("deleted") == true ||
                 DeletedAccountsRegistry.isDeleted(userCode, uname, email)
@@ -2015,7 +2036,7 @@ class CloudErpSyncRepository(
             // Check active Firebase session to query Firestore user_accounts
             val fbUser = getOrEnsureActiveFirebaseUser()
                 ?: throw CloudAuthRequiredException(
-                    "تعذر العثور على الحساب ($identity) محلياً، ولم يتم تفعيل جلسة اتصال سحابية على هذا الجهاز بعد. يرجى التحقق من البيانات أو الدخول عبر Google بحسابك المعتمد."
+                    "لم يتم العثور على الحساب ($identity) محلياً، ولا توجد جلسة Google سحابية مفعلة على هذا الجهاز. تحقق من اسم المستخدم أو سجّل الدخول عبر Google أولاً لمزامنة الحساب."
                 )
             if (fbUser.isAnonymous) {
                 throw CloudAuthRequiredException("لا يمكن تسجيل الدخول بجلسة مجهولة.")
@@ -2034,9 +2055,18 @@ class CloudErpSyncRepository(
                         com.example.util.PasswordSecurityUtil.normalizeLoginIdentity(email).substringBefore("@") == cleanIdentity)
             }
 
+            var transientServerError: Throwable? = null
+
             // Ensure cluster membership is registered/recovered BEFORE querying user_accounts
             val memberAccess = runCatching {
                 ensureOwnClusterMemberRegistration(cleanCluster, null, fbUser.uid, fbUser.email)
+            }.onFailure { err ->
+                if (err is FirebaseFirestoreException &&
+                    (err.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
+                        err.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED)
+                ) {
+                    transientServerError = err
+                }
             }.getOrDefault(ClusterMemberAccess())
             val isPrivilegedReader = memberAccess.isAuthorized &&
                 (memberAccess.roleKey == "ADMIN" || memberAccess.roleKey == "MANAGER")
@@ -2049,7 +2079,13 @@ class CloudErpSyncRepository(
                 runCatching {
                     val snap = runCatching {
                         cRef.collection("user_accounts").get(Source.SERVER).await()
-                    }.getOrElse {
+                    }.getOrElse { err ->
+                        if (err is FirebaseFirestoreException &&
+                            (err.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
+                                err.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED)
+                        ) {
+                            transientServerError = err
+                        }
                         cRef.collection("user_accounts").get().await()
                     }
                     val matchingDocs = snap.documents.filter { docMatchesIdentity(it) }
@@ -2057,6 +2093,13 @@ class CloudErpSyncRepository(
                         val stored = d.getString("pinOrPassword")?.trim().orEmpty()
                         stored.isNotBlank() && com.example.util.PasswordSecurityUtil.verifyPassword(cleanSecret, stored)
                     } ?: matchingDocs.firstOrNull()
+                }.onFailure { err ->
+                    if (err is FirebaseFirestoreException &&
+                        (err.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
+                            err.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED)
+                    ) {
+                        transientServerError = err
+                    }
                 }
             }
 
@@ -2119,6 +2162,9 @@ class CloudErpSyncRepository(
             }
 
             if (matchedDoc == null) {
+                if (transientServerError != null) {
+                    throw java.io.IOException("تعذر الاتصال بالسيرفر السحابي حالياً للتحقق من الحساب. تأكد من اتصال الإنترنت وحاول مرة أخرى.", transientServerError)
+                }
                 if (!memberAccess.isAuthorized) {
                     throw CloudAuthRequiredException(
                         message = "عذراً، هذا الحساب غير مسجل أو غير مفعل على السيرفر لهذا الجهاز. يرجى التأكد من البيانات أو التواصل مع الإدارة.",
@@ -2130,7 +2176,7 @@ class CloudErpSyncRepository(
             }
 
             val doc = matchedDoc!!
-            val storedPin = doc.getString("pinOrPassword")?.trim()?.takeIf { it.isNotBlank() } ?: "1234"
+            val storedPin = doc.getString("pinOrPassword")?.trim().orEmpty()
             val active = doc.getBoolean("active") ?: true
             val syncStatus = doc.getString("syncStatus") ?: "CLOUD_SYNCED"
 
@@ -2139,6 +2185,9 @@ class CloudErpSyncRepository(
             }
             if (syncStatus == "PENDING_MANAGER_APPROVAL") {
                 throw Exception("هذا الحساب بانتظار موافقة مدير النظام وتحديد الصلاحيات أولاً.")
+            }
+            if (storedPin.isBlank()) {
+                throw Exception("لم يتم تعيين كلمة مرور لهذا الحساب على السيرفر بعد. يرجى الدخول عبر Google أو التواصل مع الإدارة.")
             }
             if (!com.example.util.PasswordSecurityUtil.verifyPassword(cleanSecret, storedPin)) {
                 throw Exception("كلمة المرور غير صحيحة للحساب المسجل على السيرفر.")
@@ -6537,7 +6586,7 @@ class CloudErpSyncRepository(
                                         if (existingDel.userCode.isNotBlank()) dao.deleteUserAccountByCode(existingDel.userCode)
                                         if (existingDel.username.isNotBlank()) dao.deleteUserAccountByUsername(existingDel.username)
                                     }
-                                    runCatching { doc.reference.delete() }
+                                    // Skip tombstoned accounts locally without performing destructive server deletes from a read listener
                                     continue
                                 }
 
@@ -6563,7 +6612,7 @@ class CloudErpSyncRepository(
                                     phoneOrEmail = email.ifBlank { existing?.phoneOrEmail ?: "" },
                                     pinOrPassword = doc.safeString("pinOrPassword")?.trim()?.takeIf { it.isNotBlank() }
                                         ?: existing?.pinOrPassword?.trim()?.takeIf { it.isNotBlank() }
-                                        ?: "1234",
+                                        ?: "",
                                     role = doc.safeString("role") ?: existing?.role ?: "محاسب خزنة ومبيعات",
                                     branch = doc.safeString("branch") ?: existing?.branch ?: "فرع السودان (SD-001)",
                                     permissions = doc.safeString("permissions") ?: existing?.permissions ?: "",

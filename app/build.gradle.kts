@@ -18,7 +18,7 @@ android {
     minSdk = 24
     targetSdk = 36
     versionCode = 22
-    versionName = "0.0.1"
+    versionName = "v0.0.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -92,12 +92,14 @@ Thread.getAllStackTraces().keys
 
 val defaultConfiguredVersionCode: Int = android.defaultConfig.versionCode ?: 22
 val defaultConfiguredVersionName: String =
-    android.defaultConfig.versionName?.takeIf { it.isNotBlank() } ?: "0.0.1"
+    android.defaultConfig.versionName?.takeIf { it.isNotBlank() } ?: "v0.0.1"
 val resolvedVersionCode: Int =
     (project.findProperty("versionCode")?.toString()?.toIntOrNull()) ?: defaultConfiguredVersionCode
-val resolvedVersionName: String =
-    (project.findProperty("versionName")?.toString()?.takeIf { it.isNotBlank() })
+val rawResolvedVersionName: String =
+    (project.findProperty("versionName")?.toString()?.trim()?.takeIf { it.isNotBlank() })
         ?: defaultConfiguredVersionName
+val resolvedVersionName: String =
+    "v" + rawResolvedVersionName.replace(Regex("^[vV]+"), "").trim().ifBlank { "0.0.1" }
 val resolvedGitCommit: String =
     (project.findProperty("gitCommit")?.toString()?.trim()?.takeIf { it.isNotBlank() })
         ?: System.getenv("GITHUB_SHA")?.take(8)?.takeIf { it.isNotBlank() }

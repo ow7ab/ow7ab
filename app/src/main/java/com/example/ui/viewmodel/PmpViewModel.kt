@@ -3181,13 +3181,17 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun generateDefaultVersionJsonForAdmin(): String {
         val currentOrNext = _availableUpdate.value ?: run {
-            val nextCode = updateManager.getEffectiveVersionCode() + 1
-            val nextName = "v${nextCode}.0"
-            val cleanNextName = nextName.removePrefix("v")
+            val nextCode = com.example.core.architecture.PmpAppVersionContract.nextVersionCode(
+                currentVersionCode = updateManager.getEffectiveVersionCode()
+            )
+            val nextName = com.example.core.architecture.PmpAppVersionContract.nextVersionName(
+                updateManager.getEffectiveVersionName().ifBlank { BuildConfig.VERSION_NAME }
+            )
+            val cleanNextName = com.example.core.architecture.PmpAppVersionContract.stripVersionPrefix(nextName)
             UpdateManager.LATEST_CLOUD_RELEASE_INFO.copy(
                 versionCode = nextCode,
                 versionName = nextName,
-                downloadUrl = "https://raw.githubusercontent.com/ow7ab/ow7ab/main/public/pmp-paints-latest.apk",
+                downloadUrl = "https://github.com/ow7ab/ow7ab/releases/download/$nextName/pmp-paints-$nextName-b$nextCode.apk",
                 buildId = "PMP-v${cleanNextName}-b${nextCode}-${BuildConfig.GIT_COMMIT_SHA}",
                 gitCommit = BuildConfig.GIT_COMMIT_SHA,
                 releaseNotes = "إصدار ${nextName} (Build ${nextCode}): تحديث سحابي جديد لتطبيق PMP PAINTS مع الحفاظ الكامل على البيانات."
@@ -3240,8 +3244,9 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                     _availableUpdate.value = verifiedInfo
                     _updateAvailable.value = true
                 }
+                val formattedVersion = com.example.core.architecture.PmpAppVersionContract.formatVersionName(verifiedInfo.versionName)
                 val successMsg =
-                    "تم رفع version.json إلى Firebase Storage بنجاح (100%)! تم تحديث صفحة التنزيل تلقائياً إلى v${verifiedInfo.versionName} (Build ${verifiedInfo.versionCode})"
+                    "تم رفع version.json إلى Firebase Storage بنجاح (100%)! تم تحديث صفحة التنزيل تلقائياً إلى $formattedVersion (Build ${verifiedInfo.versionCode})"
                 _firebaseUploadStageText.value = successMsg
                 _versionJsonUploadStatus.value = successMsg
                 _lastUpdateCheckStatus.value = successMsg
@@ -4496,7 +4501,12 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 // 1. Instant local authentication: Verify against Room first so switching users is immediate (0ms freeze)
-                val localRes = repository.authenticateUserCredentials(cleanIdentity, cleanSecret)
+                var localRes = repository.authenticateUserCredentials(cleanIdentity, cleanSecret)
+                if (localRes.isFailure && repository.getDao().getUserAccountCount() == 0) {
+                    // Eliminate first-launch race where login fires before DatabaseCallback finishes seeding
+                    com.example.data.local.PmpDatabase.ensureSeeded(app)
+                    localRes = repository.authenticateUserCredentials(cleanIdentity, cleanSecret)
+                }
                 if (localRes.isSuccess) {
                     val user = localRes.getOrThrow()
                     val deviceId = com.example.util.BiometricPreferenceManager.getDeviceIdentifier(app)
@@ -4570,9 +4580,11 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                                     }
                                 }
                                 val devId = com.example.util.BiometricPreferenceManager.getDeviceIdentifier(app)
-                                cloudErpSyncRepo.pullAndMergeCloudUsers(serverClusterCode.value, repository.getDao(), authenticated.id, devId)
-                                if (com.example.util.PasswordSecurityUtil.isPbkdf2Hash(authenticated.pinOrPassword)) {
-                                    cloudErpSyncRepo.syncSingleUserToCloud(serverClusterCode.value, authenticated)
+                                if (authenticated.isSystemManager()) {
+                                    cloudErpSyncRepo.pullAndMergeCloudUsers(serverClusterCode.value, repository.getDao(), authenticated.id, devId)
+                                    if (com.example.util.PasswordSecurityUtil.isPbkdf2Hash(authenticated.pinOrPassword)) {
+                                        cloudErpSyncRepo.syncSingleUserToCloud(serverClusterCode.value, authenticated)
+                                    }
                                 }
                             } catch (e: Exception) {
                                 Log.w("PmpViewModel", "Async post-login user sync note: ${e.message}")
@@ -4599,8 +4611,9 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                 var cloudUser: UserAccountEntity? = null
                 var cloudError: String? = null
                 var cloudAuthRequiredError: String? = null
+                var cloudNetworkOrTimeoutError: String? = null
                 try {
-                    kotlinx.coroutines.withTimeoutOrNull(6000L) {
+                    val timedResult = kotlinx.coroutines.withTimeoutOrNull(8000L) {
                         val cloudAuthRes = cloudErpSyncRepo.findAndAuthenticateUserInCloud(
                             identity = cleanIdentity,
                             passwordOrPin = cleanSecret,
@@ -4612,16 +4625,26 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                         } else {
                             val err = cloudAuthRes.exceptionOrNull()
                             cloudError = err?.message
-                            if (err is com.example.data.remote.CloudAuthRequiredException) {
-                                cloudAuthRequiredError = err.message
+                            when (err) {
+                                is com.example.data.remote.CloudAuthRequiredException -> {
+                                    cloudAuthRequiredError = err.message
+                                }
+                                is java.io.IOException -> {
+                                    cloudNetworkOrTimeoutError = err.message
+                                }
                             }
                         }
+                        true
+                    }
+                    if (timedResult == null) {
+                        cloudNetworkOrTimeoutError = "انتهت مهلة الاتصال بالسيرفر السحابي. يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى."
                     }
                 } catch (e: com.example.data.remote.CloudAuthRequiredException) {
                     cloudAuthRequiredError = e.message
                     cloudError = e.message
                 } catch (e: Exception) {
                     Log.w("PmpViewModel", "Cloud lookup timeout/error: ${e.message}")
+                    cloudNetworkOrTimeoutError = "تعذر الاتصال بالسيرفر السحابي مؤقتاً. يرجى المحاولة مرة أخرى."
                 }
 
                 if (cloudUser != null) {
@@ -4656,6 +4679,12 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                         val directErrMsg = cloudAuthRequiredError!!
                         postMessage(directErrMsg, isError = true)
                         onError(directErrMsg)
+                        return@launch
+                    }
+                    if (matchedAccount == null && !cloudNetworkOrTimeoutError.isNullOrBlank()) {
+                        val netErrMsg = cloudNetworkOrTimeoutError!!
+                        postMessage(netErrMsg, isError = true)
+                        onError(netErrMsg)
                         return@launch
                     }
                     val resolvedReason = when {
@@ -5169,7 +5198,12 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                 pendingApprovalUserCode.value = null
                 twoFactorPendingUser.value = null
                 withContext(NonCancellable) {
-                    runCatching { Firebase.auth.signOut() }
+                    com.example.util.UserSessionManager.suppressDestructiveResetOnSwitch = true
+                    try {
+                        runCatching { Firebase.auth.signOut() }
+                    } finally {
+                        com.example.util.UserSessionManager.suppressDestructiveResetOnSwitch = false
+                    }
                 }
                 val rejectionMsg = cloudCheck.refusalReason?.ifBlank { PmpRepository.UNAUTHORIZED_GOOGLE_MESSAGE }
                     ?: PmpRepository.UNAUTHORIZED_GOOGLE_MESSAGE
@@ -5179,13 +5213,18 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             // 2. Bind strictly read-only to an already-registered & active ERP account (never auto-creates or promotes)
-            when (val res = repository.bindFirebaseUserSession(uid, cleanEmail, displayName)) {
+            when (val res = repository.bindFirebaseUserSession(uid, cleanEmail, displayName, isEmailVerified = isEmailVerified)) {
                 is GoogleSignInBindingResult.Approved -> {
                     val deviceId = com.example.util.BiometricPreferenceManager.getDeviceIdentifier(app)
                     if (com.example.util.AuthSecurityManager.isDeviceRevokedForUser(app, res.account.userCode, deviceId)) {
                         repository.getDao().setActiveSessionUser(-1L)
                         withContext(NonCancellable) {
-                            runCatching { Firebase.auth.signOut() }
+                            com.example.util.UserSessionManager.suppressDestructiveResetOnSwitch = true
+                            try {
+                                runCatching { Firebase.auth.signOut() }
+                            } finally {
+                                com.example.util.UserSessionManager.suppressDestructiveResetOnSwitch = false
+                            }
                         }
                         val msg = "هذا الجهاز موقوف أمنياً للحساب (${res.account.fullName})."
                         postMessage(msg, isError = true)
@@ -5228,7 +5267,12 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                     pendingApprovalUserCode.value = null
                     twoFactorPendingUser.value = null
                     withContext(NonCancellable) {
-                        runCatching { Firebase.auth.signOut() }
+                        com.example.util.UserSessionManager.suppressDestructiveResetOnSwitch = true
+                        try {
+                            runCatching { Firebase.auth.signOut() }
+                        } finally {
+                            com.example.util.UserSessionManager.suppressDestructiveResetOnSwitch = false
+                        }
                     }
                     postMessage(res.message, isError = true)
                     onRejected(res.message)
@@ -5240,11 +5284,15 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                     pendingApprovalUserCode.value = null
                     twoFactorPendingUser.value = null
                     withContext(NonCancellable) {
-                        runCatching { Firebase.auth.signOut() }
+                        com.example.util.UserSessionManager.suppressDestructiveResetOnSwitch = true
+                        try {
+                            runCatching { Firebase.auth.signOut() }
+                        } finally {
+                            com.example.util.UserSessionManager.suppressDestructiveResetOnSwitch = false
+                        }
                     }
                     val msg = res.message.ifBlank { PmpRepository.UNAUTHORIZED_GOOGLE_MESSAGE }
                     postMessage(msg, isError = true)
-                    onRejected(msg)
                     onPendingApproval(msg)
                 }
             }

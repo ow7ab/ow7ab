@@ -292,24 +292,26 @@ fun LoginScreen(
     val haptic = LocalHapticFeedback.current
     val isDark = PmpThemeController.isDarkModeActive
 
-    val submitCredentialsLogin = {
-        focusManager.clearFocus()
-        errorMessage = null
-        pendingApprovalBanner = null
-        val resolvedIdentity = usernameInput.trim().ifBlank { emailInput.trim() }
-        isCredentialsSubmitting = true
-        viewModel.loginWithCredentials(
-            emailOrUsername = resolvedIdentity,
-            passwordOrPin = password,
-            onSuccess = {
-                isCredentialsSubmitting = false
-                onLoginSuccess()
-            },
-            onError = { err ->
-                isCredentialsSubmitting = false
-                errorMessage = err
-            }
-        )
+    val submitCredentialsLogin: () -> Unit = {
+        if (!isCredentialsSubmitting && !isGoogleSigningIn) {
+            focusManager.clearFocus()
+            errorMessage = null
+            pendingApprovalBanner = null
+            val resolvedIdentity = emailInput.trim().ifBlank { usernameInput.trim() }
+            isCredentialsSubmitting = true
+            viewModel.loginWithCredentials(
+                emailOrUsername = resolvedIdentity,
+                passwordOrPin = password,
+                onSuccess = {
+                    isCredentialsSubmitting = false
+                    onLoginSuccess()
+                },
+                onError = { err ->
+                    isCredentialsSubmitting = false
+                    errorMessage = err
+                }
+            )
+        }
     }
 
     val liquidGlassPanelBrush = remember(isDark) {
@@ -990,7 +992,7 @@ fun LoginScreen(
                                         .clickable(
                                             interactionSource = loginBtnInteraction,
                                             indication = LocalIndicationFallback(),
-                                            enabled = !isCredentialsSubmitting
+                                            enabled = !isCredentialsSubmitting && !isGoogleSigningIn
                                         ) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             submitCredentialsLogin()
@@ -1081,7 +1083,9 @@ fun LoginScreen(
                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         Surface(
+                                            enabled = !isCredentialsSubmitting && !isGoogleSigningIn,
                                             onClick = {
+                                                if (isCredentialsSubmitting || isGoogleSigningIn) return@Surface
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 val boundUser = com.example.util.BiometricPreferenceManager.getBoundUser(localContext)
                                                 if (boundUser == null) {
@@ -1204,6 +1208,32 @@ fun LoginScreen(
                                             color = TextSubtle,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                }
+
+                                AnimatedVisibility(visible = isGoogleSigningIn) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(PmpBrandNavy.copy(alpha = 0.08f))
+                                            .border(1.dp, PmpBrandNavy.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                                            .testTag("google_verifying_indicator"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = if (isDark) Color(0xFFA5B4FC) else PmpBrandNavy,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "جاري التحقق من اعتماد حساب Google على السيرفر...",
+                                            color = if (isDark) Color(0xFFE0E7FF) else PmpBrandNavy,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold
                                         )
                                     }
                                 }
@@ -1489,6 +1519,7 @@ fun LoginScreen(
                                     branch = reqBranch,
                                     onSuccess = { requestedUser ->
                                         isCredentialsSubmitting = false
+                                        emailInput = requestedUser.username
                                         usernameInput = requestedUser.username
                                         password = reqPassword
                                         pendingApprovalBanner = "تم إرسال طلبك بنجاح وهو الآن قيد المراجعة."

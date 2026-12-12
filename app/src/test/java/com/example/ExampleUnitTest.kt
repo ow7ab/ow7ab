@@ -1416,7 +1416,10 @@ class ExampleUnitTest {
     assertTrue(BuildConfig.VERSION_CODE >= 22)
     assertEquals(BuildConfig.VERSION_CODE, com.example.core.architecture.PmpAppVersionContract.CURRENT_VERSION_CODE)
     assertEquals(BuildConfig.VERSION_NAME, com.example.core.architecture.PmpAppVersionContract.CURRENT_VERSION_NAME)
-    assertEquals("0.0.1", BuildConfig.VERSION_NAME)
+    assertTrue(
+      "BuildConfig.VERSION_NAME (${BuildConfig.VERSION_NAME}) must match vMAJOR.MINOR.PATCH format",
+      Regex("""^v\d+\.\d+\.\d+$""").matches(BuildConfig.VERSION_NAME)
+    )
     assertTrue(
       "Parsed semantic version must be non-zero",
       parsedCurrent.major > 0 || parsedCurrent.minor > 0 || parsedCurrent.patch > 0

@@ -675,6 +675,47 @@ class AuditRepairRegressionTest {
         assertTrue("Synced employee account should authenticate cleanly", authRes.isSuccess)
         assertEquals("USR-EMP-2", authRes.getOrThrow().userCode)
     }
+
+    @Test
+    fun `bindFirebaseUserSession matches seeded USR-PMP-001 only when owner email is verified`(): Unit = runBlocking {
+        val database = createInMemoryDb()
+        val dao = database.pmpDao()
+        val repo = PmpRepository(dao, database)
+
+        dao.insertUserAccount(
+            UserAccountEntity(
+                userCode = "USR-PMP-001",
+                fullName = "الإدارة العامة",
+                username = "admin",
+                phoneOrEmail = "admin@pmp-paints.com",
+                pinOrPassword = com.example.util.PasswordSecurityUtil.hashPassword("9876"),
+                role = "مدير النظام",
+                branch = "كل الفروع (السودان ومصر)",
+                permissions = "الخزن,التحويلات,المبيعات,المخازن,المصنع,الأسعار,التقارير,تصدير PDF,المستخدمين,الإعدادات",
+                serverSyncToken = "SYNC-PMP-HQ-001",
+                remoteServerId = "SYNC-NODE-HQ01",
+                syncStatus = "APPROVED_BY_MANAGER",
+                active = true
+            )
+        )
+
+        val unverified = repo.bindFirebaseUserSession(
+            uid = "owner-uid-001",
+            email = "oaw7ab@gmail.com",
+            displayName = "Owner",
+            isEmailVerified = false
+        )
+        assertTrue("Unverified email must NOT bind to seeded USR-PMP-001", unverified is GoogleSignInBindingResult.RejectedUnregistered)
+
+        val verified = repo.bindFirebaseUserSession(
+            uid = "owner-uid-001",
+            email = "oaw7ab@gmail.com",
+            displayName = "Owner",
+            isEmailVerified = true
+        )
+        assertTrue("Verified bootstrap owner email must bind cleanly to seeded USR-PMP-001", verified is GoogleSignInBindingResult.Approved)
+        assertEquals("USR-PMP-001", (verified as GoogleSignInBindingResult.Approved).account.userCode)
+    }
 }
 
 

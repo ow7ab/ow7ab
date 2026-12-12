@@ -51,25 +51,79 @@ object PmpAppVersionContract {
 
         fun formatNormalized(): String =
             if (patch > 0) "v$major.$minor.$patch" else "v$major.$minor"
+
+        /**
+         * Canonical three-part Semantic Version display string (always `vMAJOR.MINOR.PATCH`).
+         */
+        fun formatPrefixed(): String = "v$major.$minor.$patch"
+
+        /**
+         * Computes the next version using PMP PAINTS base-10 rollover rules:
+         * - PATCH increases by 1 for each regular update.
+         * - When PATCH reaches 10, reset PATCH to 0 and increment MINOR.
+         * - When MINOR reaches 10, reset MINOR to 0 and increment MAJOR.
+         */
+        fun nextBase10Version(): SemanticVersion {
+            var nextMajor = major.coerceAtLeast(0)
+            var nextMinor = minor.coerceAtLeast(0)
+            var nextPatch = patch.coerceAtLeast(0) + 1
+            if (nextPatch >= 10) {
+                nextPatch = 0
+                nextMinor += 1
+            }
+            if (nextMinor >= 10) {
+                nextMinor = 0
+                nextMajor += 1
+            }
+            return SemanticVersion(nextMajor, nextMinor, nextPatch)
+        }
+    }
+
+    fun stripVersionPrefix(rawVersionName: String): String =
+        rawVersionName
+            .trim()
+            .replace(Regex("^[vV]+"), "")
+            .trim()
+
+    fun formatVersionName(rawVersionName: String): String {
+        val stripped = stripVersionPrefix(rawVersionName)
+        return if (stripped.isBlank()) "v0.0.1" else "v$stripped"
     }
 
     fun parseSemanticVersion(rawVersionName: String): SemanticVersion {
-        val cleaned = rawVersionName
-            .trim()
-            .removePrefix("v")
-            .removePrefix("V")
+        val cleaned = stripVersionPrefix(rawVersionName)
             .substringBefore("-")
             .substringBefore(" ")
         val parts = cleaned.split(".").mapNotNull { it.toIntOrNull() }
         return SemanticVersion(
-            major = parts.getOrElse(0) { 0 },
-            minor = parts.getOrElse(1) { 0 },
-            patch = parts.getOrElse(2) { if (parts.isEmpty()) 1 else 0 }
+            major = parts.getOrElse(0) { 0 }.coerceAtLeast(0),
+            minor = parts.getOrElse(1) { 0 }.coerceAtLeast(0),
+            patch = parts.getOrElse(2) { 0 }.coerceAtLeast(0)
         )
+    }
+
+    fun calculateNextVersion(currentVersionName: String): SemanticVersion =
+        parseSemanticVersion(currentVersionName).nextBase10Version()
+
+    fun nextVersionName(currentVersionName: String): String =
+        calculateNextVersion(currentVersionName).formatPrefixed()
+
+    fun nextVersionCode(currentVersionCode: Int, highestPublishedVersionCode: Int = 0): Int =
+        maxOf(currentVersionCode, highestPublishedVersionCode).coerceAtLeast(0) + 1
+
+    fun isValidReleaseTransition(
+        currentVersionCode: Int,
+        currentVersionName: String,
+        nextVersionCode: Int,
+        nextVersionName: String
+    ): Boolean {
+        if (nextVersionCode <= currentVersionCode || nextVersionCode <= 0) return false
+        return parseSemanticVersion(nextVersionName) > parseSemanticVersion(currentVersionName)
     }
 
     /**
      * Pure cross-platform update evaluation logic (usable on Android, iOS, and Web).
+     * Android always prioritizes `versionCode` to determine whether an update is newer.
      */
     fun isRemoteUpdateNewer(
         installedVersionCode: Int,
