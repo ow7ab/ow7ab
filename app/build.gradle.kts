@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.pmppaints.erp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 22
-    versionName = "v0.0.1"
+    versionCode = 97544
+    versionName = "v0.0.3"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

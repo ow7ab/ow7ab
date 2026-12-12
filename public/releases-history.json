@@ -4,6 +4,20 @@
   "signingCertSha256": "1F:F7:75:2A:F4:96:A6:A7:4F:DF:5F:62:07:10:C7:47:83:03:1E:83:4B:2D:6D:A0:5A:AD:DB:57:A1:0D:11:05",
   "releases": [
     {
+      "versionCode": 97544,
+      "versionName": "v0.0.3",
+      "buildId": "PMP-v0.0.3-b97544-474af19e",
+      "gitCommit": "474af19e",
+      "publishedAt": "2026-12-12T13:27:36Z",
+      "fileSize": 6275068,
+      "fileSizeMb": 5.98,
+      "apkSha256": "bd0d5e2ab91b2ef0f0adec1c900b24cb4bfcadff3960677ce185e3d1e0448326",
+      "downloadUrl": "https://github.com/ow7ab/ow7ab/releases/download/v0.0.3/pmp-paints-v0.0.3-b97544.apk",
+      "pagesDownloadUrl": "https://ow7ab.github.io/ow7ab/pmp-paints-v0.0.3-b97544.apk",
+      "releaseStatus": "PUBLISHED",
+      "releaseNotes": "إصدار PMP PAINTS v0.0.3 (بناء #97544 - Commit 474af19e): تحديث تلقائي موقّع ومتحقق منه عبر GitHub Actions (ترقية من v0.0.2 / بناء #97543 مع الحفاظ الكامل على البيانات)."
+    },
+    {
       "versionCode": 22,
       "versionName": "v0.0.1",
       "buildId": "PMP-v0.0.1-b22",
