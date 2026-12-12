@@ -1,4 +1,10 @@
-import { APP_VERSION_CONTRACT, resolveAssetUrl } from '../config/appVersionContract';
+import {
+  APP_VERSION_CONTRACT,
+  compareSemanticVersions,
+  normalizeVersionName,
+  resolveAssetUrl,
+  stripVersionPrefix
+} from '../config/appVersionContract';
 
 export interface StableApkRelease {
   versionCode: number;
@@ -164,9 +170,9 @@ export function parseGitHubDesktopRelease(releaseJson: unknown): StableDesktopRe
 
   if (!setupAsset && !portableAsset && !tagName.startsWith('desktop-')) return null;
 
-  const versionClean = tagName.replace(/^desktop-v?/i, '').replace(/^v/i, '') || APP_VERSION_CONTRACT.WINDOWS_VERSION_NAME;
+  const versionClean = stripVersionPrefix(tagName) || APP_VERSION_CONTRACT.WINDOWS_VERSION_NAME;
   return {
-    versionName: `v${versionClean}`,
+    versionName: normalizeVersionName(versionClean),
     tagName: tagName || `desktop-v${versionClean}`,
     publishedAt: String(rel.published_at ?? rel.created_at ?? ''),
     setupUrl: String(setupAsset?.browser_download_url || APP_VERSION_CONTRACT.GITHUB_LATEST_WINDOWS_URL),
@@ -232,13 +238,9 @@ export function parseGitHubRelease(releaseJson: unknown): StableApkRelease | nul
   const apkSha256 = (digestHexMatch?.[1] || bodyShaMatch?.[1] || '').toLowerCase();
 
   const buildIdMatch = body.match(/(PMP-v[^\s`)]+)/);
-  const cleanV = tagName.replace(/^v/i, '') || `${versionCode}.0`;
+  const cleanV = stripVersionPrefix(tagName) || `${versionCode}.0`;
   const buildId = buildIdMatch ? buildIdMatch[1] : `PMP-v${cleanV}-b${versionCode}`;
-  const normalizedVersionName = tagName
-    ? tagName.startsWith('v')
-      ? tagName
-      : `v${tagName}`
-    : `v${cleanV}`;
+  const normalizedVersionName = normalizeVersionName(cleanV);
 
   return {
     versionCode,
@@ -273,7 +275,7 @@ export function parseVersionJsonRecord(raw: unknown, sourceLabel: string): Stabl
   const validDownloadUrl = sanitizeApkDownloadUrl(rawUrl);
 
   const rawName = String(data.versionName || `v${versionCode}.0`).trim();
-  const versionName = rawName.startsWith('v') ? rawName : `v${rawName}`;
+  const versionName = normalizeVersionName(rawName);
   const fileSizeBytes = Number(data.apkSize ?? data.fileSize ?? 0);
   const fileSizeMb =
     Number(data.fileSizeMb ?? 0) > 0
@@ -355,6 +357,8 @@ export function selectBestStableRelease(candidates: StableApkRelease[]): StableA
   if (valid.length === 0) return null;
   return [...valid].sort((a, b) => {
     if (b.versionCode !== a.versionCode) return b.versionCode - a.versionCode;
+    const semverDiff = compareSemanticVersions(b.versionName, a.versionName);
+    if (semverDiff !== 0) return semverDiff;
     const aIsGh = a.downloadUrl.includes('github.com/') ? 1 : 0;
     const bIsGh = b.downloadUrl.includes('github.com/') ? 1 : 0;
     return bIsGh - aIsGh;

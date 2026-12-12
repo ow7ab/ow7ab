@@ -39,10 +39,10 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js 22
+      - name: Set up Node.js 24.12.0
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: "24.12.0"
 
       - name: Pre-Build Verify Directory Structure, Path Mapping & Desktop Assets
         id: version

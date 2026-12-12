@@ -50,7 +50,7 @@ test('Cloudflare Static Assets hygiene: forbids _redirects loop (code 10021) and
 
   const nodeVersionPath = path.join(REPO_ROOT, '.node-version');
   assert.equal(fs.existsSync(nodeVersionPath), true, '.node-version must exist for Cloudflare Workers Builds');
-  assert.equal(fs.readFileSync(nodeVersionPath, 'utf8').trim(), '22', '.node-version must pin Node 22');
+  assert.equal(fs.readFileSync(nodeVersionPath, 'utf8').trim(), '24.12.0', '.node-version must pin Node 24.12.0');
 
   const rootPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
   assert.ok(

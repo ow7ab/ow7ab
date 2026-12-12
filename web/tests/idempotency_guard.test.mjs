@@ -67,8 +67,14 @@ const {
   OPERATION_LOADING_LABELS,
   IDEMPOTENCY_STATUS_MESSAGES
 } = await import(idempotencyHref);
-const { APP_VERSION_CONTRACT } = await import(versionContractHref);
-const { parseGitHubDesktopRelease } = await import(releaseServiceHref);
+const {
+  APP_VERSION_CONTRACT,
+  isValidSemver,
+  compareSemanticVersions,
+  calculateNextSemanticVersion,
+  normalizeVersionName
+} = await import(versionContractHref);
+const { parseGitHubDesktopRelease, parseGitHubRelease } = await import(releaseServiceHref);
 
 test.after(() => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -503,18 +509,63 @@ test('Scenario 20: Non-network validation failure releases lock cleanly so user 
 });
 
 test('Version v0.0.1 sync & Windows Desktop GitHub release parser work accurately', () => {
-  assert.equal(APP_VERSION_CONTRACT.CURRENT_VERSION_CODE, 22);
-  assert.equal(APP_VERSION_CONTRACT.CURRENT_VERSION_NAME, '0.0.1');
-  assert.equal(APP_VERSION_CONTRACT.WINDOWS_VERSION_NAME, '0.0.1');
+  assert.ok(APP_VERSION_CONTRACT.CURRENT_VERSION_CODE >= 22);
+  assert.ok(isValidSemver(APP_VERSION_CONTRACT.CURRENT_VERSION_NAME));
+  assert.equal(APP_VERSION_CONTRACT.VERSION_NAME, normalizeVersionName(APP_VERSION_CONTRACT.CURRENT_VERSION_NAME));
+  assert.ok(isValidSemver(APP_VERSION_CONTRACT.WINDOWS_VERSION_NAME));
 
   const rootVersion = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'version.json'), 'utf8'));
   const pubVersion = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'public/version.json'), 'utf8'));
   const desktopPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'desktop/package.json'), 'utf8'));
-  assert.ok(rootVersion.versionCode >= 22);
-  assert.equal(String(rootVersion.versionName ?? '').trim().replace(/^v/i, ''), '0.0.1');
+
+  assert.ok(rootVersion.versionCode >= APP_VERSION_CONTRACT.CURRENT_VERSION_CODE);
   assert.equal(pubVersion.versionCode, rootVersion.versionCode);
-  assert.equal(String(pubVersion.versionName ?? '').trim().replace(/^v/i, ''), '0.0.1');
-  assert.equal(desktopPkg.version, '0.0.1');
+  assert.ok(isValidSemver(rootVersion.versionName), `version.json must be valid SemVer, got ${rootVersion.versionName}`);
+  assert.ok(isValidSemver(pubVersion.versionName), `public/version.json must be valid SemVer, got ${pubVersion.versionName}`);
+  assert.equal(normalizeVersionName(pubVersion.versionName), normalizeVersionName(rootVersion.versionName));
+  assert.ok(
+    compareSemanticVersions(rootVersion.versionName, APP_VERSION_CONTRACT.VERSION_NAME) >= 0,
+    `version.json (${rootVersion.versionName}) must not roll back behind contract (${APP_VERSION_CONTRACT.VERSION_NAME})`
+  );
+  assert.ok(isValidSemver(desktopPkg.version));
+  assert.ok(
+    compareSemanticVersions(desktopPkg.version, APP_VERSION_CONTRACT.WINDOWS_VERSION_NAME) >= 0,
+    `desktop/package.json (${desktopPkg.version}) must not roll back behind contract (${APP_VERSION_CONTRACT.WINDOWS_VERSION_NAME})`
+  );
+
+  // Standard Semantic Versioning (no auto-reset at 10)
+  assert.equal(calculateNextSemanticVersion('v0.0.1'), 'v0.0.2');
+  assert.equal(calculateNextSemanticVersion('v0.0.9'), 'v0.0.10');
+  assert.equal(calculateNextSemanticVersion('v0.0.10'), 'v0.0.11');
+  assert.equal(calculateNextSemanticVersion('v0.0.99'), 'v0.0.100');
+  assert.equal(calculateNextSemanticVersion('v0.0.10', 'minor'), 'v0.1.0');
+  assert.equal(calculateNextSemanticVersion('v0.9.9', 'minor'), 'v0.10.0');
+
+  // Numeric (non-lexicographical) SemVer comparison
+  assert.ok(compareSemanticVersions('v0.0.10', 'v0.0.9') > 0);
+  assert.ok(compareSemanticVersions('v0.0.100', 'v0.0.99') > 0);
+  assert.ok(compareSemanticVersions('v0.10.0', 'v0.9.9') > 0);
+  assert.equal(compareSemanticVersions('v0.0.2', '0.0.2'), 0);
+
+  // Android GitHub Release parser recognizes v-prefixed tags cleanly without double-v
+  const parsedAndroid = parseGitHubRelease({
+    tag_name: 'v0.0.10',
+    name: 'PMP PAINTS v0.0.10 (Build 97551 • abcdef12)',
+    published_at: '2026-12-12T12:00:00Z',
+    draft: false,
+    prerelease: false,
+    body: '### Update',
+    assets: [
+      {
+        name: 'pmp-paints-v0.0.10-b97551.apk',
+        size: 32 * 1024 * 1024,
+        browser_download_url: 'https://github.com/ow7ab/ow7ab/releases/download/v0.0.10/pmp-paints-v0.0.10-b97551.apk'
+      }
+    ]
+  });
+  assert.ok(parsedAndroid);
+  assert.equal(parsedAndroid.versionName, 'v0.0.10');
+  assert.equal(parsedAndroid.versionCode, 97551);
 
   const parsedDesktop = parseGitHubDesktopRelease({
     tag_name: 'desktop-v0.0.1',
@@ -536,8 +587,26 @@ test('Version v0.0.1 sync & Windows Desktop GitHub release parser work accuratel
   });
   assert.ok(parsedDesktop);
   assert.equal(parsedDesktop.tagName, 'desktop-v0.0.1');
+  assert.equal(parsedDesktop.versionName, 'v0.0.1');
   assert.equal(parsedDesktop.setupSizeMb, 85);
   assert.equal(parsedDesktop.portableSizeMb, 80);
+
+  const parsedDesktopMultiDigit = parseGitHubDesktopRelease({
+    tag_name: 'desktop-v0.0.10',
+    published_at: '2026-12-12T00:00:00Z',
+    draft: false,
+    prerelease: false,
+    assets: [
+      {
+        name: 'pmp-paints-desktop-setup-0.0.10-x64.exe',
+        size: 86 * 1024 * 1024,
+        browser_download_url: 'https://github.com/ow7ab/ow7ab/releases/download/desktop-v0.0.10/pmp-paints-desktop-setup-0.0.10-x64.exe'
+      }
+    ]
+  });
+  assert.ok(parsedDesktopMultiDigit);
+  assert.equal(parsedDesktopMultiDigit.versionName, 'v0.0.10');
+  assert.ok(compareSemanticVersions(parsedDesktopMultiDigit.versionName, parsedDesktop.versionName) > 0);
 
   // Ignores drafts or releases without .exe
   assert.equal(

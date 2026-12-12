@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Automatic base-10 Semantic Versioning manager for PMP PAINTS ERP.
+"""Automatic standard Semantic Versioning manager for PMP PAINTS ERP.
 
 Rules:
 - Format: vMAJOR.MINOR.PATCH (three-part Semantic Versioning)
-- Regular update increments PATCH by 1.
-- When PATCH reaches 10, reset PATCH to 0 and increment MINOR by 1.
-- When MINOR reaches 10, reset MINOR to 0 and increment MAJOR by 1.
+- Regular update (bump=patch) increments PATCH by 1 with NO reset at 10
+  (e.g. v0.0.1 -> v0.0.2, v0.0.9 -> v0.0.10, v0.0.10 -> v0.0.11, v0.0.99 -> v0.0.100).
+- Explicit bump=minor increments MINOR by 1 and resets PATCH to 0
+  (e.g. v0.0.10 -> v0.1.0, v0.9.9 -> v0.10.0).
+- Explicit bump=major increments MAJOR by 1 and resets MINOR and PATCH to 0.
 - versionCode is a strictly increasing integer and never reused or decreased.
 - Duplicate release tags and version rollbacks are rejected/prevented.
 """
@@ -53,16 +55,21 @@ def format_semver(version: Tuple[int, int, int]) -> str:
     return f"v{major}.{minor}.{patch}"
 
 
-def calculate_next_version(current_raw: str) -> str:
-    """Advance version using PMP base-10 rollover rules."""
+def calculate_next_version(current_raw: str, bump: str = "patch") -> str:
+    """Advance version using standard Semantic Versioning rules (no auto-reset at 10)."""
     major, minor, patch = parse_semver(current_raw)
-    patch += 1
-    if patch >= 10:
-        patch = 0
+    bump_norm = (bump or "patch").strip().lower()
+    if bump_norm == "patch":
+        patch += 1
+    elif bump_norm == "minor":
         minor += 1
-    if minor >= 10:
-        minor = 0
+        patch = 0
+    elif bump_norm == "major":
         major += 1
+        minor = 0
+        patch = 0
+    else:
+        raise ValueError(f"Unsupported bump type {bump!r}; expected patch, minor, or major.")
     return format_semver((major, minor, patch))
 
 
@@ -182,7 +189,7 @@ def fetch_github_releases(repo: str, token: str = "") -> Tuple[int, Optional[str
         title_and_body = f"{rel.get('name', '')} {rel.get('body', '')}"
         for m in re.finditer(r"(?:Build|versionCode)\s*[:=`#]*\s*(\d+)", title_and_body, re.IGNORECASE):
             val = int(m.group(1))
-            if 1 <= val < 100000 and val > rel_code:
+            if 1 <= val < 2_000_000_000 and val > rel_code:
                 rel_code = val
         for asset in rel.get("assets", []) or []:
             am = re.search(r"-b(\d+)\.apk", str(asset.get("name", "")), re.IGNORECASE)
@@ -224,6 +231,7 @@ def resolve_next_release(
     requested_code: Optional[int] = None,
     requested_name: Optional[str] = None,
     allow_same_as_gradle: bool = False,
+    bump: str = "patch",
 ) -> Dict[str, object]:
     """Compute next strictly monotonic versionCode and vMAJOR.MINOR.PATCH versionName.
 
@@ -285,14 +293,14 @@ def resolve_next_release(
         req_semver = parse_semver(req_clean)
         candidate_name = format_semver(req_semver)
         if req_semver <= effective_base_semver or candidate_name in existing_three_part_tags:
-            candidate_name = calculate_next_version(format_semver(effective_base_semver))
+            candidate_name = calculate_next_version(format_semver(effective_base_semver), bump=bump)
     else:
-        candidate_name = calculate_next_version(format_semver(effective_base_semver))
+        candidate_name = calculate_next_version(format_semver(effective_base_semver), bump=bump)
 
-    # Guarantee zero duplicate release tags by advancing with base-10 rollover if already taken
+    # Guarantee zero duplicate release tags by advancing PATCH using standard SemVer if already taken
     safety_counter = 0
     while candidate_name in existing_three_part_tags:
-        candidate_name = calculate_next_version(candidate_name)
+        candidate_name = calculate_next_version(candidate_name, bump="patch")
         safety_counter += 1
         if safety_counter > 1000:
             raise RuntimeError("Exceeded safety limit while searching for unused release tag.")
@@ -345,6 +353,7 @@ def _cmd_resolve(args: argparse.Namespace) -> int:
         existing_tags=all_tags,
         requested_code=req_code,
         requested_name=raw_req_name,
+        bump=args.bump,
     )
 
     v_code = int(resolved["versionCode"])
@@ -405,7 +414,7 @@ def _cmd_resolve(args: argparse.Namespace) -> int:
 
 
 def _cmd_next(args: argparse.Namespace) -> int:
-    print(calculate_next_version(args.current))
+    print(calculate_next_version(args.current, bump=args.bump))
     return 0
 
 
@@ -428,6 +437,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p_next = sub.add_parser("next", help="Calculate next vMAJOR.MINOR.PATCH version")
     p_next.add_argument("current", help="Current version string (e.g. v0.0.1)")
+    p_next.add_argument("--bump", choices=["patch", "minor", "major"], default="patch")
     p_next.set_defaults(func=_cmd_next)
 
     p_res = sub.add_parser("resolve", help="Resolve next monotonic release version and metadata")
@@ -437,6 +447,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_res.add_argument("--history-json", default="public/releases-history.json")
     p_res.add_argument("--requested-code", default="")
     p_res.add_argument("--requested-name", default="")
+    p_res.add_argument("--bump", choices=["patch", "minor", "major"], default="patch")
     p_res.add_argument("--release-notes", default="")
     p_res.add_argument("--public-base-url", default="")
     p_res.add_argument("--notes-file", default="")

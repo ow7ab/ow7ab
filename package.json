@@ -4,7 +4,7 @@
   "version": "0.0.1",
   "description": "PMP PAINTS Enterprise Cloud ERP — Unified Web, Cloudflare Worker & Windows Desktop Orchestrator",
   "engines": {
-    "node": ">=20"
+    "node": ">=24.12.0"
   },
   "scripts": {
     "install:web": "npm ci --prefix web --no-audit --no-fund",

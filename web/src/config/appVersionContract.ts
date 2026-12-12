@@ -77,8 +77,70 @@ export const resolveBasePath = (): string => {
   return '/';
 };
 
+export type SemanticBumpType = 'patch' | 'minor' | 'major';
+
+export interface ParsedSemanticVersion {
+  major: number;
+  minor: number;
+  patch: number;
+}
+
+export const stripVersionPrefix = (raw: string): string =>
+  String(raw ?? '')
+    .trim()
+    .replace(/^desktop-v?/i, '')
+    .replace(/^[vV]+/, '')
+    .trim();
+
+export const normalizeVersionName = (raw: string): string => {
+  const clean = stripVersionPrefix(raw);
+  return clean ? `v${clean}` : 'v0.0.1';
+};
+
+export const isValidSemver = (raw: string): boolean =>
+  /^\d+\.\d+\.\d+$/.test(stripVersionPrefix(raw));
+
+export const parseSemanticVersion = (raw: string): ParsedSemanticVersion => {
+  const clean = stripVersionPrefix(raw).split('-', 1)[0].split(' ', 1)[0];
+  const parts = clean.split('.').map((p) => {
+    const n = Number.parseInt(p, 10);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  });
+  return {
+    major: parts[0] ?? 0,
+    minor: parts[1] ?? 0,
+    patch: parts[2] ?? 0
+  };
+};
+
+/**
+ * Compares two semantic versions numerically (never lexicographically):
+ * returns >0 if a > b, <0 if a < b, 0 if equal.
+ */
+export const compareSemanticVersions = (a: string, b: string): number => {
+  const va = parseSemanticVersion(a);
+  const vb = parseSemanticVersion(b);
+  if (va.major !== vb.major) return va.major - vb.major;
+  if (va.minor !== vb.minor) return va.minor - vb.minor;
+  return va.patch - vb.patch;
+};
+
+/**
+ * Standard Semantic Versioning bump (PATCH/MINOR never auto-reset on reaching 10).
+ */
+export const calculateNextSemanticVersion = (
+  currentRaw: string,
+  bump: SemanticBumpType = 'patch'
+): string => {
+  const { major, minor, patch } = parseSemanticVersion(currentRaw);
+  if (bump === 'major') return `v${major + 1}.0.0`;
+  if (bump === 'minor') return `v${major}.${minor + 1}.0`;
+  return `v${major}.${minor}.${patch + 1}`;
+};
+
 export const resolveAssetUrl = (relativePath: string): string => {
   const clean = relativePath.replace(/^\/+/, '');
   const base = resolveBasePath();
   return `${base}${clean}`;
 };
+

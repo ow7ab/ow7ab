@@ -10,14 +10,37 @@ import java.io.File
 class SemanticVersioningTest {
 
     @Test
-    fun testBase10RolloverTransitions() {
+    fun testStandardSemanticVersioningTransitions() {
+        // Default PATCH increment never resets automatically at 10
         assertEquals("v0.0.2", PmpAppVersionContract.nextVersionName("v0.0.1"))
-        assertEquals("v0.0.3", PmpAppVersionContract.nextVersionName("v0.0.2"))
-        assertEquals("v0.1.0", PmpAppVersionContract.nextVersionName("v0.0.9"))
-        assertEquals("v0.2.0", PmpAppVersionContract.nextVersionName("v0.1.9"))
-        assertEquals("v1.0.0", PmpAppVersionContract.nextVersionName("v0.9.9"))
-        assertEquals("v1.1.0", PmpAppVersionContract.nextVersionName("v1.0.9"))
-        assertEquals("v2.0.0", PmpAppVersionContract.nextVersionName("v1.9.9"))
+        assertEquals("v0.0.10", PmpAppVersionContract.nextVersionName("v0.0.9"))
+        assertEquals("v0.0.11", PmpAppVersionContract.nextVersionName("v0.0.10"))
+        assertEquals("v0.0.100", PmpAppVersionContract.nextVersionName("v0.0.99"))
+
+        // Explicit MINOR bump resets PATCH to 0 without capping MINOR at 9
+        assertEquals(
+            "v0.1.0",
+            PmpAppVersionContract.nextVersionName(
+                "v0.0.10",
+                PmpAppVersionContract.VersionBumpType.MINOR
+            )
+        )
+        assertEquals(
+            "v0.10.0",
+            PmpAppVersionContract.nextVersionName(
+                "v0.9.9",
+                PmpAppVersionContract.VersionBumpType.MINOR
+            )
+        )
+
+        // Explicit MAJOR bump resets MINOR and PATCH to 0
+        assertEquals(
+            "v1.0.0",
+            PmpAppVersionContract.nextVersionName(
+                "v0.10.3",
+                PmpAppVersionContract.VersionBumpType.MAJOR
+            )
+        )
     }
 
     @Test
@@ -32,19 +55,37 @@ class SemanticVersioningTest {
     }
 
     @Test
-    fun testParseSemanticVersionHandlesThreePartAndLegacyTwoPart() {
+    fun testParseSemanticVersionNumericComparisonAndLegacyTwoPart() {
         val threePart = PmpAppVersionContract.parseSemanticVersion("v1.2.9")
         assertEquals(1, threePart.major)
         assertEquals(2, threePart.minor)
         assertEquals(9, threePart.patch)
         assertEquals("v1.2.9", threePart.formatPrefixed())
-        assertEquals("v1.3.0", threePart.nextBase10Version().formatPrefixed())
+        assertEquals("v1.2.10", threePart.nextVersion().formatPrefixed())
+        assertEquals(
+            "v1.3.0",
+            threePart.nextVersion(PmpAppVersionContract.VersionBumpType.MINOR).formatPrefixed()
+        )
+
+        // Numeric (not lexicographical) comparison
+        assertTrue(
+            PmpAppVersionContract.parseSemanticVersion("v0.0.10") >
+                PmpAppVersionContract.parseSemanticVersion("v0.0.9")
+        )
+        assertTrue(
+            PmpAppVersionContract.parseSemanticVersion("v0.0.100") >
+                PmpAppVersionContract.parseSemanticVersion("v0.0.99")
+        )
+        assertTrue(
+            PmpAppVersionContract.parseSemanticVersion("v0.10.0") >
+                PmpAppVersionContract.parseSemanticVersion("v0.9.9")
+        )
 
         val twoPart = PmpAppVersionContract.parseSemanticVersion("v4.2")
         assertEquals(4, twoPart.major)
         assertEquals(2, twoPart.minor)
         assertEquals(0, twoPart.patch)
-        assertEquals("v4.2.1", twoPart.nextBase10Version().formatPrefixed())
+        assertEquals("v4.2.1", twoPart.nextVersion().formatPrefixed())
     }
 
     @Test

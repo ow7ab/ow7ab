@@ -13,9 +13,13 @@ on:
         required: false
         default: ""
       version_name:
-        description: "اسم الإصدار (versionName) بصيغة vMAJOR.MINOR.PATCH - اختياري؛ يُحسب تلقائياً بقاعدة Base-10"
+        description: "اسم الإصدار (versionName) بصيغة vMAJOR.MINOR.PATCH - اختياري؛ يُحسب تلقائياً بقواعد SemVer القياسية"
         required: false
         default: ""
+      bump_type:
+        description: "نوع الترقية التلقائية (patch افتراضي، minor أو major عند الحاجة)"
+        required: false
+        default: "patch"
       release_notes:
         description: "ملاحظات التحديث التي ستظهر للمستخدمين وعلى الموقع الرسمي (اختياري)"
         required: false
@@ -510,6 +514,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_VERSION_CODE: ${{ github.event.inputs.version_code || github.event.client_payload.version_code }}
           INPUT_VERSION_NAME: ${{ github.event.inputs.version_name || github.event.client_payload.version_name }}
+          INPUT_BUMP_TYPE: ${{ github.event.inputs.bump_type || github.event.client_payload.bump_type || 'patch' }}
           INPUT_RELEASE_NOTES: ${{ github.event.inputs.release_notes || github.event.client_payload.release_notes }}
           INPUT_PUBLIC_BASE_URL: ${{ github.event.inputs.public_base_url || github.event.client_payload.public_base_url }}
         run: |
@@ -521,16 +526,17 @@ jobs:
             --history-json "public/releases-history.json" \
             --requested-code "${INPUT_VERSION_CODE}" \
             --requested-name "${INPUT_VERSION_NAME}" \
+            --bump "${INPUT_BUMP_TYPE:-patch}" \
             --release-notes "${INPUT_RELEASE_NOTES}" \
             --public-base-url "${INPUT_PUBLIC_BASE_URL}" \
             --notes-file "/tmp/release_notes.txt" \
             --write-github-env
 
-      - name: Set up Node.js 22 (For Firebase Emulators & Unified Web Build)
+      - name: Set up Node.js 24.12.0 (For Firebase Emulators & Unified Web Build)
         if: env.WEBSITE_ONLY != 'true'
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: "24.12.0"
           cache: 'npm'
           cache-dependency-path: 'web/package-lock.json'
 
@@ -950,9 +956,11 @@ jobs:
             --version-code "${V_CODE}" \
             --version-name "${V_NAME}" \
             --gradle-file "app/build.gradle.kts"
+          cp -f public/version.json web/public/version.json
+          cp -f public/releases-history.json web/public/releases-history.json
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add app/build.gradle.kts version.json public/version.json public/releases-history.json
+          git add app/build.gradle.kts version.json public/version.json public/releases-history.json web/public/version.json web/public/releases-history.json
           if git diff --cached --quiet; then
             echo "Version metadata already up to date in repository."
           else

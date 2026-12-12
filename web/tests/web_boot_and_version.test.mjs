@@ -37,7 +37,12 @@ const releaseServicePath = transpileRelative('services/ReleaseService.ts', 'serv
   s.replace('../config/appVersionContract', '../config/appVersionContract.mjs')
 );
 
-const { APP_VERSION_CONTRACT } = await import(pathToFileURL(contractPath).href);
+const {
+  APP_VERSION_CONTRACT,
+  isValidSemver,
+  compareSemanticVersions,
+  normalizeVersionName
+} = await import(pathToFileURL(contractPath).href);
 const SafeStorage = await import(pathToFileURL(safeStoragePath).href);
 const ReleaseService = await import(pathToFileURL(releaseServicePath).href);
 
@@ -45,35 +50,45 @@ test.after(() => {
   fs.rmSync(tmpOutDir, { recursive: true, force: true });
 });
 
-test('Version synchronization: Android, Web, Desktop, and JSON manifests are aligned on v0.0.1 (Build 22)', () => {
-  assert.equal(APP_VERSION_CONTRACT.CURRENT_VERSION_CODE, 22);
-  assert.equal(APP_VERSION_CONTRACT.CURRENT_VERSION_NAME, '0.0.1');
-  assert.equal(APP_VERSION_CONTRACT.VERSION_NAME, 'v0.0.1');
-  assert.equal(APP_VERSION_CONTRACT.WINDOWS_VERSION_NAME, '0.0.1');
+test('Version synchronization: Android, Web, Desktop, and JSON manifests are aligned with SemVer', () => {
+  assert.ok(APP_VERSION_CONTRACT.CURRENT_VERSION_CODE >= 22);
+  assert.ok(isValidSemver(APP_VERSION_CONTRACT.CURRENT_VERSION_NAME));
+  assert.equal(APP_VERSION_CONTRACT.VERSION_NAME, normalizeVersionName(APP_VERSION_CONTRACT.CURRENT_VERSION_NAME));
+  assert.ok(isValidSemver(APP_VERSION_CONTRACT.WINDOWS_VERSION_NAME));
 
-  assert.equal(ReleaseService.DEFAULT_STABLE_RELEASE.versionCode, 22);
-  assert.equal(ReleaseService.DEFAULT_STABLE_RELEASE.versionName, 'v0.0.1');
-  assert.equal(ReleaseService.DEFAULT_DESKTOP_RELEASE.versionName, 'v0.0.1');
+  assert.equal(ReleaseService.DEFAULT_STABLE_RELEASE.versionCode, APP_VERSION_CONTRACT.CURRENT_VERSION_CODE);
+  assert.equal(ReleaseService.DEFAULT_STABLE_RELEASE.versionName, APP_VERSION_CONTRACT.VERSION_NAME);
+  assert.equal(
+    ReleaseService.DEFAULT_DESKTOP_RELEASE.versionName,
+    normalizeVersionName(APP_VERSION_CONTRACT.WINDOWS_VERSION_NAME)
+  );
 
   const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
   const webPkg = JSON.parse(fs.readFileSync(path.join(WEB_DIR, 'package.json'), 'utf8'));
   const desktopPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'desktop/package.json'), 'utf8'));
 
-  assert.equal(rootPkg.version, '0.0.1');
-  assert.equal(webPkg.version, '0.0.1');
-  assert.equal(desktopPkg.version, '0.0.1');
+  assert.ok(isValidSemver(rootPkg.version));
+  assert.ok(isValidSemver(webPkg.version));
+  assert.ok(isValidSemver(desktopPkg.version));
+  assert.equal(webPkg.version, rootPkg.version);
+  assert.equal(desktopPkg.version, rootPkg.version);
 
   const rootVersion = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'version.json'), 'utf8'));
   const pubVersion = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'public/version.json'), 'utf8'));
   const webPubVersion = JSON.parse(fs.readFileSync(path.join(WEB_DIR, 'public/version.json'), 'utf8'));
-  const normalizeVer = (v) => String(v ?? '').trim().replace(/^v/i, '');
+  const expectedVerName = normalizeVersionName(rootVersion.versionName);
+
   assert.ok(rootVersion.versionCode >= 22, 'version.json versionCode must be >= 22');
-  assert.equal(normalizeVer(rootVersion.versionName), '0.0.1', 'version.json versionName must represent 0.0.1');
+  assert.ok(isValidSemver(rootVersion.versionName), 'version.json versionName must be valid SemVer');
+  assert.ok(
+    compareSemanticVersions(rootVersion.versionName, APP_VERSION_CONTRACT.VERSION_NAME) >= 0,
+    `version.json (${rootVersion.versionName}) must be >= contract (${APP_VERSION_CONTRACT.VERSION_NAME})`
+  );
   assert.equal(pubVersion.versionCode, rootVersion.versionCode, 'public/version.json must match version.json');
-  assert.equal(normalizeVer(pubVersion.versionName), '0.0.1', 'public/version.json versionName must represent 0.0.1');
+  assert.equal(normalizeVersionName(pubVersion.versionName), expectedVerName, 'public/version.json versionName must match version.json');
   assert.ok(webPubVersion.versionCode >= 22, 'web/public/version.json versionCode must be >= 22');
   assert.equal(webPubVersion.versionCode, rootVersion.versionCode, 'web/public/version.json must match version.json');
-  assert.equal(normalizeVer(webPubVersion.versionName), '0.0.1', 'web/public/version.json versionName must represent 0.0.1');
+  assert.equal(normalizeVersionName(webPubVersion.versionName), expectedVerName, 'web/public/version.json versionName must match version.json');
 
   for (const rel of ['public/releases-history.json', 'web/public/releases-history.json']) {
     const history = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, rel), 'utf8'));
@@ -81,7 +96,7 @@ test('Version synchronization: Android, Web, Desktop, and JSON manifests are ali
     assert.ok(Array.isArray(entries) && entries.length > 0, `${rel} must contain a non-empty releases array`);
     assert.ok(entries[0].versionCode >= 22, `${rel} latest entry must be >= 22`);
     assert.equal(entries[0].versionCode, rootVersion.versionCode, `${rel} latest entry must match version.json versionCode`);
-    assert.equal(normalizeVer(entries[0].versionName), '0.0.1', `${rel} latest entry must represent 0.0.1`);
+    assert.equal(normalizeVersionName(entries[0].versionName), expectedVerName, `${rel} latest entry must match version.json versionName`);
   }
 
   const heroSource = fs.readFileSync(path.join(SRC_DIR, 'components/sections/HeroSection.tsx'), 'utf8');
@@ -228,8 +243,12 @@ test('Web Server: serves root, SPA routes, version.json, and compiled JS/CSS/ima
     const versionRes = await httpGet('/version.json');
     assert.equal(versionRes.status, 200);
     const parsedVersion = JSON.parse(versionRes.body);
-    assert.ok(parsedVersion.versionCode >= 22);
-    assert.equal(String(parsedVersion.versionName ?? '').trim().replace(/^v/i, ''), '0.0.1');
+    const expectedRootVersion = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'version.json'), 'utf8'));
+    assert.equal(parsedVersion.versionCode, expectedRootVersion.versionCode);
+    assert.equal(
+      normalizeVersionName(parsedVersion.versionName),
+      normalizeVersionName(expectedRootVersion.versionName)
+    );
 
     const emblemRes = await httpGet('/assets/ic_pmp_emblem.png');
     assert.equal(emblemRes.status, 200);

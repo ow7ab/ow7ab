@@ -58,25 +58,27 @@ object PmpAppVersionContract {
         fun formatPrefixed(): String = "v$major.$minor.$patch"
 
         /**
-         * Computes the next version using PMP PAINTS base-10 rollover rules:
-         * - PATCH increases by 1 for each regular update.
-         * - When PATCH reaches 10, reset PATCH to 0 and increment MINOR.
-         * - When MINOR reaches 10, reset MINOR to 0 and increment MAJOR.
+         * Computes the next version using standard Semantic Versioning rules:
+         * - PATCH increments by 1 without auto-resetting at 10 (e.g., v0.0.9 -> v0.0.10, v0.0.99 -> v0.0.100).
+         * - MINOR increments by 1 and resets PATCH to 0 only when explicitly requested (e.g., v0.0.10 -> v0.1.0, v0.9.9 -> v0.10.0).
+         * - MAJOR increments by 1 and resets MINOR and PATCH to 0 only when explicitly requested.
          */
-        fun nextBase10Version(): SemanticVersion {
-            var nextMajor = major.coerceAtLeast(0)
-            var nextMinor = minor.coerceAtLeast(0)
-            var nextPatch = patch.coerceAtLeast(0) + 1
-            if (nextPatch >= 10) {
-                nextPatch = 0
-                nextMinor += 1
+        fun nextVersion(bumpType: VersionBumpType = VersionBumpType.PATCH): SemanticVersion {
+            val safeMajor = major.coerceAtLeast(0)
+            val safeMinor = minor.coerceAtLeast(0)
+            val safePatch = patch.coerceAtLeast(0)
+            return when (bumpType) {
+                VersionBumpType.PATCH -> SemanticVersion(safeMajor, safeMinor, safePatch + 1)
+                VersionBumpType.MINOR -> SemanticVersion(safeMajor, safeMinor + 1, 0)
+                VersionBumpType.MAJOR -> SemanticVersion(safeMajor + 1, 0, 0)
             }
-            if (nextMinor >= 10) {
-                nextMinor = 0
-                nextMajor += 1
-            }
-            return SemanticVersion(nextMajor, nextMinor, nextPatch)
         }
+    }
+
+    enum class VersionBumpType {
+        PATCH,
+        MINOR,
+        MAJOR
     }
 
     fun stripVersionPrefix(rawVersionName: String): String =
@@ -102,11 +104,17 @@ object PmpAppVersionContract {
         )
     }
 
-    fun calculateNextVersion(currentVersionName: String): SemanticVersion =
-        parseSemanticVersion(currentVersionName).nextBase10Version()
+    fun calculateNextVersion(
+        currentVersionName: String,
+        bumpType: VersionBumpType = VersionBumpType.PATCH
+    ): SemanticVersion =
+        parseSemanticVersion(currentVersionName).nextVersion(bumpType)
 
-    fun nextVersionName(currentVersionName: String): String =
-        calculateNextVersion(currentVersionName).formatPrefixed()
+    fun nextVersionName(
+        currentVersionName: String,
+        bumpType: VersionBumpType = VersionBumpType.PATCH
+    ): String =
+        calculateNextVersion(currentVersionName, bumpType).formatPrefixed()
 
     fun nextVersionCode(currentVersionCode: Int, highestPublishedVersionCode: Int = 0): Int =
         maxOf(currentVersionCode, highestPublishedVersionCode).coerceAtLeast(0) + 1
