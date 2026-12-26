@@ -3744,7 +3744,7 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
             accounts.forEach { acc ->
                 val r = cloudErpSyncRepo.syncSingleUserToCloud(targetCluster, acc)
                 if (r.isSuccess) syncedCount++
-                if (isMgr && acc.active && acc.syncStatus != "PENDING_MANAGER_APPROVAL") {
+                if (isMgr && acc.active && !com.example.data.remote.CloudErpSyncRepository.isBlockedAccountStatus(acc.syncStatus)) {
                     cloudErpSyncRepo.syncRbacDirectoryForAccount(targetCluster, acc)
                 }
                 if (Firebase.auth.currentUser != null) {
@@ -4561,7 +4561,7 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                                         fbEmail = activeFb.email
                                     )
                                     if (refreshed != null && refreshed.userCode.equals(authenticated.userCode, ignoreCase = true)) {
-                                        if (!refreshed.active || refreshed.syncStatus == "PENDING_MANAGER_APPROVAL") {
+                                        if (!refreshed.active || com.example.data.remote.CloudErpSyncRepository.isBlockedAccountStatus(refreshed.syncStatus)) {
                                             withContext(Dispatchers.Main) {
                                                 logoutSession(clearBiometrics = false)
                                             }
@@ -5123,7 +5123,7 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
 
             val finalUser = targetMatched!!
 
-            if (finalUser.syncStatus == "PENDING_MANAGER_APPROVAL" || !finalUser.active) {
+            if (com.example.data.remote.CloudErpSyncRepository.isBlockedAccountStatus(finalUser.syncStatus) || !finalUser.active) {
                 onStillPending("الطلب الخاص بالحساب (${finalUser.fullName}) ما زال بانتظار موافقة حساب المدير وتحديد الصلاحيات. يرجى مراجعة الإدارة.")
                 return@launch
             }

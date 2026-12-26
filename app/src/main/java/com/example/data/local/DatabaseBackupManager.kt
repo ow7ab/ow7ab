@@ -612,7 +612,7 @@ object DatabaseBackupManager {
                     // Decrypt v8 AES-256-GCM encrypted credentials if present; fall back seamlessly to legacy v1..v7 plaintext backups
                     val sealedEnvelope = obj.optString("sensitiveCiphertext", "").trim()
                     var resolvedEmail = if (uEmail == PROTECTED_PLACEHOLDER) "" else uEmail
-                    var resolvedPin = obj.optString("pinOrPassword", "1234").let {
+                    var resolvedPin = obj.optString("pinOrPassword", "").let {
                         if (it == PROTECTED_PLACEHOLDER) "" else it
                     }
                     var resolvedRole = obj.optString("role")
@@ -665,7 +665,7 @@ object DatabaseBackupManager {
                             fullName = obj.optString("fullName"),
                             username = uName,
                             phoneOrEmail = resolvedEmail,
-                            pinOrPassword = resolvedPin.ifBlank { "1234" },
+                            pinOrPassword = resolvedPin,
                             role = resolvedRole,
                             branch = resolvedBranch,
                             permissions = resolvedPermissions,

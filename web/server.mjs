@@ -10,6 +10,17 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const PORT = Number(process.env.PORT || 3000);
 const HOST = '0.0.0.0';
 const DIRECT_GITHUB_APK_URL = 'https://github.com/ow7ab/ow7ab/releases/latest/download/pmp-paints-latest.apk';
+const ALLOWED_CORS_ORIGINS = new Set([
+  'https://ow7ab.github.io',
+  'https://gen-lang-client-0220128746.web.app',
+  'https://gen-lang-client-0220128746.firebaseapp.com'
+]);
+
+function isAllowedCorsOrigin(origin) {
+  if (!origin || typeof origin !== 'string') return false;
+  if (ALLOWED_CORS_ORIGINS.has(origin)) return true;
+  return /^http:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?$/.test(origin);
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -44,7 +55,11 @@ function findExistingFile(candidates) {
 }
 
 const server = http.createServer((req, res) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const reqOrigin = req.headers.origin;
+  if (isAllowedCorsOrigin(reqOrigin)) {
+    res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+    res.setHeader('Vary', 'Origin');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
@@ -64,14 +79,35 @@ const server = http.createServer((req, res) => {
   }
 
   const isHead = req.method === 'HEAD';
-  let urlPath = (req.url || '/').split('?')[0];
+  let rawUrlPath = (req.url || '/').split('?')[0];
+  let urlPath;
+  try {
+    urlPath = decodeURIComponent(rawUrlPath);
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Bad Request');
+    return;
+  }
+  if (urlPath.includes('\0') || urlPath.includes('\\')) {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Bad Request');
+    return;
+  }
   if (urlPath === '/ow7ab' || urlPath.startsWith('/ow7ab/')) {
     urlPath = urlPath.slice('/ow7ab'.length) || '/';
   }
 
-  let safePath = path.normalize(urlPath).replace(/^(\.\.[/\\])+/, '');
+  let safePath = path.posix.normalize(urlPath);
+  if (!safePath.startsWith('/')) {
+    safePath = `/${safePath}`;
+  }
   if (safePath === '/' || safePath === '') {
     safePath = '/index.html';
+  }
+  if (safePath.split('/').includes('..')) {
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Forbidden');
+    return;
   }
 
   // Handle direct APK download requests with local Range-capable fallback or 302 redirect to verified binary stream
@@ -180,7 +216,13 @@ const server = http.createServer((req, res) => {
     }
   }
 
-  let filePath = path.join(DIST_DIR, safePath);
+  const resolvedDistRoot = path.resolve(DIST_DIR);
+  let filePath = path.resolve(resolvedDistRoot, `.${safePath}`);
+  if (filePath !== resolvedDistRoot && !filePath.startsWith(`${resolvedDistRoot}${path.sep}`)) {
+    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Forbidden');
+    return;
+  }
 
   fs.stat(filePath, (err, stats) => {
     let activeStats = stats;

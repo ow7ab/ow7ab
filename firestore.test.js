@@ -664,6 +664,36 @@ test("17. Admin Own Account Sync, Manager Boundaries & Idempotent deleted_users 
       username: "admin",
     })
   );
+
+  // Seeded primary admin code USR-PMP-001 must be equally protected from Manager tampering
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore()
+      .collection("erp_clusters").doc(CLUSTER)
+      .collection("user_accounts").doc("USR-PMP-001")
+      .set({
+        userCode: "USR-PMP-001",
+        username: "pmp_exec",
+        fullName: "المدير التنفيذي",
+        role: "محاسب عام",
+        branch: "فرع السودان (SD-001)",
+        active: true,
+      });
+  });
+  await assertFails(
+    cMgr.collection("user_accounts").doc("USR-PMP-001").set(
+      { fullName: "تلاعب", active: false },
+      { merge: true }
+    )
+  );
+  await assertFails(
+    cMgr.collection("user_accounts").doc("USR-PMP-001").delete()
+  );
+  await assertFails(
+    cMgr.collection("deleted_users").doc("USR-PMP-001").set({
+      userCode: "USR-PMP-001",
+      username: "pmp_exec",
+    })
+  );
 });
 
 test("18. Treasury Permission Grant for Cashiers & Direct Idempotency Completion", async () => {

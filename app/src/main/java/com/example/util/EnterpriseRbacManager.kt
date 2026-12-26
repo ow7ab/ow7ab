@@ -382,7 +382,7 @@ object EnterpriseRbacManager {
         nowMillis: Long = System.currentTimeMillis()
     ): Boolean {
         if (actor == null || !actor.active) return false
-        if (actor.syncStatus == "PENDING_MANAGER_APPROVAL") return false
+        if (com.example.data.remote.CloudErpSyncRepository.isBlockedAccountStatus(actor.syncStatus)) return false
         if (actor.isSuperAdminAccount()) return true
         val explicitTokens = extractActiveRawTokens(actor, nowMillis)
         val hasExplicitUserManagement = PermissionTokens.ACTION_USER_MANAGEMENT in explicitTokens ||
@@ -568,7 +568,7 @@ object EnterpriseRbacManager {
     ): Boolean {
         if (moduleTitle == "الرئيسية") return true
         if (user == null || !user.active) return false
-        if (user.syncStatus == "PENDING_MANAGER_APPROVAL") return false
+        if (com.example.data.remote.CloudErpSyncRepository.isBlockedAccountStatus(user.syncStatus)) return false
         if (user.isSuperAdminAccount()) return true
 
         val activeTokens = extractActiveRawTokens(user, nowMillis)
@@ -635,7 +635,7 @@ object EnterpriseRbacManager {
         nowMillis: Long = System.currentTimeMillis()
     ): Boolean {
         if (user == null || !user.active) return false
-        if (user.syncStatus == "PENDING_MANAGER_APPROVAL") return false
+        if (com.example.data.remote.CloudErpSyncRepository.isBlockedAccountStatus(user.syncStatus)) return false
         if (user.isSuperAdminAccount()) return true
 
         val activeTokens = extractActiveRawTokens(user, nowMillis)
@@ -823,7 +823,7 @@ object EnterpriseRbacManager {
             return decision
         }
 
-        if (!user.active || user.syncStatus == "PENDING_MANAGER_APPROVAL") {
+        if (!user.active || com.example.data.remote.CloudErpSyncRepository.isBlockedAccountStatus(user.syncStatus)) {
             val decision = BackendAccessDecision(
                 allowed = false,
                 statusCode = 403,

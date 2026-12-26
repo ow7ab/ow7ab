@@ -88,7 +88,7 @@ object BiometricPreferenceManager {
         if (cleanCode.isBlank() || cleanUsername.isBlank()) {
             return false
         }
-        if (!user.active || user.syncStatus == "PENDING_MANAGER_APPROVAL") {
+        if (!user.active || com.example.data.remote.CloudErpSyncRepository.isBlockedAccountStatus(user.syncStatus)) {
             return false
         }
 
@@ -280,10 +280,10 @@ object BiometricPreferenceManager {
             )
         }
 
-        if (matchedUser.syncStatus == "PENDING_MANAGER_APPROVAL") {
+        if (com.example.data.remote.CloudErpSyncRepository.isBlockedAccountStatus(matchedUser.syncStatus)) {
             return BiometricAccountValidationResult(
                 isValid = false,
-                errorMessage = "الحساب المرتبط بهذه البصمة (${matchedUser.fullName}) بانتظار موافقة مدير النظام وتحديد الصلاحيات أولاً."
+                errorMessage = "الحساب المرتبط بهذه البصمة (${matchedUser.fullName}) غير مفعل أو موقوف أو بانتظار موافقة الإدارة."
             )
         }
 

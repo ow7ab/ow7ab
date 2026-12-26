@@ -18,6 +18,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import { useAuth } from '../../context/AuthContext';
 import { ErpDataService } from '../../services/ErpDataService';
 import { AccountService } from '../../services/AccountService';
+import { isBlockedAccountSyncStatus } from '../../services/SecurityService';
 import {
   Cashbox,
   TreasuryMovement,
@@ -146,7 +147,7 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({ 
   }, [products, productStocks]);
 
   const activeEmployeesCount = useMemo(
-    () => employees.filter((e) => e.active && e.syncStatus !== 'PENDING_MANAGER_APPROVAL').length,
+    () => employees.filter((e) => e.active && !isBlockedAccountSyncStatus(e.syncStatus)).length,
     [employees]
   );
 

@@ -28,7 +28,10 @@ object PasswordSecurityUtil {
 
     private const val LEGACY_SALT_PREFIX = "PMP_SECURE_V2:"
     private const val LEGACY_SALT_SUFFIX = ":PMP_HASH_SALT"
-    private const val HMAC_BINDING_SECRET = "PMP_ERP_DEVICE_BIOMETRIC_HMAC_KEY_V4"
+    private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+    private const val HMAC_KEYSTORE_ALIAS = "pmp_erp_hmac_device_binding_v5"
+    @Volatile
+    private var cachedProcessHmacKey: javax.crypto.SecretKey? = null
 
     private const val BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
     private const val RECOVERY_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
@@ -281,8 +284,41 @@ object PasswordSecurityUtil {
         ).joinToString("|")
 
         val mac = Mac.getInstance("HmacSHA256")
-        mac.init(SecretKeySpec(HMAC_BINDING_SECRET.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+        mac.init(resolveDeviceBindingHmacKey())
         return bytesToHex(mac.doFinal(payload.toByteArray(Charsets.UTF_8)))
+    }
+
+    /**
+     * Resolves a unique per-device HMAC-SHA256 key stored inside AndroidKeyStore on devices.
+     * Falls back to a SecureRandom process-scoped key under local JVM unit tests where KeyStore is unavailable.
+     */
+    private fun resolveDeviceBindingHmacKey(): javax.crypto.SecretKey {
+        cachedProcessHmacKey?.let { return it }
+        synchronized(this) {
+            cachedProcessHmacKey?.let { return it }
+            val resolved = runCatching {
+                val ks = java.security.KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+                val existing = ks.getKey(HMAC_KEYSTORE_ALIAS, null) as? javax.crypto.SecretKey
+                if (existing != null) {
+                    existing
+                } else {
+                    val keyGen = javax.crypto.KeyGenerator.getInstance("HmacSHA256", KEYSTORE_PROVIDER)
+                    val spec = android.security.keystore.KeyGenParameterSpec.Builder(
+                        HMAC_KEYSTORE_ALIAS,
+                        android.security.keystore.KeyProperties.PURPOSE_SIGN
+                    )
+                        .setDigests(android.security.keystore.KeyProperties.DIGEST_SHA256)
+                        .build()
+                    keyGen.init(spec)
+                    keyGen.generateKey()
+                }
+            }.getOrElse {
+                val randomBytes = ByteArray(32).also { secureRandom.nextBytes(it) }
+                SecretKeySpec(randomBytes, "HmacSHA256")
+            }
+            cachedProcessHmacKey = resolved
+            return resolved
+        }
     }
 
     /**

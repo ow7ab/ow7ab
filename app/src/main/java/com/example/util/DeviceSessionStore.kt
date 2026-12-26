@@ -281,7 +281,7 @@ object DeviceSessionStore {
         }
 
         // 2. Account active & approved status
-        if (!user.active || user.syncStatus == "PENDING_MANAGER_APPROVAL") {
+        if (!user.active || com.example.data.remote.CloudErpSyncRepository.isBlockedAccountStatus(user.syncStatus)) {
             return SessionValidationResult(
                 isValid = false,
                 reasonCode = "INACTIVE_OR_PENDING",

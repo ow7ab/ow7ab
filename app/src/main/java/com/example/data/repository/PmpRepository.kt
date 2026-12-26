@@ -1957,18 +1957,6 @@ class PmpRepository(
         return emptyList()
     }
 
-    private fun defaultSeedPasswordForAccount(user: UserAccountEntity): String? {
-        val uname = user.username.trim().lowercase(Locale.ROOT)
-        val code = user.userCode.trim().uppercase(Locale.ROOT)
-        return when {
-            uname == "admin" || code == "USR-PMP-001" -> "1234"
-            uname == "sudan_acc" || code == "USR-SD-002" -> "1111"
-            uname == "egypt_factory" || code == "USR-EG-003" -> "2222"
-            uname == "halfa_logistics" || code == "USR-HF-004" -> "3333"
-            else -> null
-        }
-    }
-
     suspend fun authenticateUserCredentials(
         emailOrUsername: String,
         passwordOrPin: String
@@ -1986,20 +1974,17 @@ class PmpRepository(
         val matchedCandidates = findMatchingUsersForIdentity(allUsers, cleanIdentity)
 
         if (matchedCandidates.isNotEmpty()) {
-            // Check ALL matching candidate rows (handles duplicate rows where one may have an older/blank hash)
-            val activeCandidates = matchedCandidates.filter { it.active && it.syncStatus != "PENDING_MANAGER_APPROVAL" }
+            // Check ALL matching candidate rows while blocking every non-approved account status
+            val activeCandidates = matchedCandidates.filter {
+                it.active && !com.example.data.remote.CloudErpSyncRepository.isBlockedAccountStatus(it.syncStatus)
+            }
             for (candidate in activeCandidates) {
-                // Self-heal default seeded account if an earlier Web sync overwrote pinOrPassword with ""
-                val effectiveSecret = candidate.pinOrPassword.trim().ifBlank {
-                    defaultSeedPasswordForAccount(candidate).orEmpty()
-                }
+                val effectiveSecret = candidate.pinOrPassword.trim()
                 if (effectiveSecret.isNotBlank() &&
                     com.example.util.PasswordSecurityUtil.verifyPassword(cleanSecret, effectiveSecret)
                 ) {
                     var authenticatedUser = candidate
-                    if (candidate.pinOrPassword.isBlank() ||
-                        com.example.util.PasswordSecurityUtil.needsUpgradeToPbkdf2(effectiveSecret)
-                    ) {
+                    if (com.example.util.PasswordSecurityUtil.needsUpgradeToPbkdf2(effectiveSecret)) {
                         val upgradedHash = com.example.util.PasswordSecurityUtil.hashPassword(cleanSecret)
                         authenticatedUser = candidate.copy(pinOrPassword = upgradedHash)
                         dao.updateUserAccount(authenticatedUser)
@@ -2018,9 +2003,9 @@ class PmpRepository(
 
             // No active candidate matched the password; report the most relevant status error
             val primaryUser = activeCandidates.firstOrNull() ?: matchedCandidates.first()
-            if (primaryUser.syncStatus == "PENDING_MANAGER_APPROVAL") {
+            if (com.example.data.remote.CloudErpSyncRepository.isBlockedAccountStatus(primaryUser.syncStatus)) {
                 return Result.failure(
-                    Exception("لا يُسمح بالدخول: هذا الحساب بانتظار موافقة حساب المدير وتحديد الصلاحيات أولاً")
+                    Exception("لا يُسمح بالدخول: هذا الحساب بانتظار موافقة حساب المدير أو غير مصرح له حالياً")
                 )
             }
             if (!primaryUser.active) {

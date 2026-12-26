@@ -7,6 +7,18 @@ import { TemporaryPermissionGrant, UserAccount, UserRoleType } from '../types/er
 
 export const SCOPED_ADMIN_MARKER = 'SCOPED_ADMIN';
 
+const BLOCKED_STATUSES = new Set([
+  'PENDING_MANAGER_APPROVAL',
+  'SUSPENDED',
+  'DISABLED',
+  'REJECTED',
+  'DELETED'
+]);
+
+export function isBlockedAccountSyncStatus(syncStatus?: string | null): boolean {
+  return BLOCKED_STATUSES.has(String(syncStatus || '').trim().toUpperCase());
+}
+
 export const GRANULAR_ACTIONS = {
   VIEW: 'صلاحية العرض',
   CREATE: 'صلاحية الإنشاء',
@@ -225,7 +237,7 @@ export function checkModuleAccess(
   nowMillis: number = Date.now()
 ): boolean {
   if (!account || !account.active) return false;
-  if (account.syncStatus === 'PENDING_MANAGER_APPROVAL') return false;
+  if (isBlockedAccountSyncStatus(account.syncStatus)) return false;
   if (isSuperAdminAccount(account) || isSystemManager(account)) return true;
 
   const activeTokens = parsedPermissionsSet(account, nowMillis);
@@ -288,7 +300,7 @@ export function checkActionPermission(
   nowMillis: number = Date.now()
 ): boolean {
   if (!account || !account.active) return false;
-  if (account.syncStatus === 'PENDING_MANAGER_APPROVAL') return false;
+  if (isBlockedAccountSyncStatus(account.syncStatus)) return false;
   if (isSuperAdminAccount(account) || isSystemManager(account)) return true;
 
   const activeTokens = parsedPermissionsSet(account, nowMillis);
@@ -312,7 +324,7 @@ export function canConfigureEmployeePermissions(
   nowMillis: number = Date.now()
 ): boolean {
   if (!actor || !actor.active) return false;
-  if (actor.syncStatus === 'PENDING_MANAGER_APPROVAL') return false;
+  if (isBlockedAccountSyncStatus(actor.syncStatus)) return false;
   if (isSuperAdminAccount(actor)) return true;
   const tokens = extractActiveRawTokens(actor, nowMillis);
   const hasExplicit =

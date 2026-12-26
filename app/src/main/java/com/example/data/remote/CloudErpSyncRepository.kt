@@ -2374,8 +2374,8 @@ class CloudErpSyncRepository(
             if (!active) {
                 throw Exception("هذا الحساب موقوف أو غير مفعل على السيرفر، يرجى مراجعة مدير النظام.")
             }
-            if (syncStatus == "PENDING_MANAGER_APPROVAL") {
-                throw Exception("هذا الحساب بانتظار موافقة مدير النظام وتحديد الصلاحيات أولاً.")
+            if (isBlockedAccountStatus(syncStatus)) {
+                throw Exception("هذا الحساب غير مصرح له بالدخول حالياً أو بانتظار موافقة مدير النظام.")
             }
             if (storedPin.isBlank()) {
                 throw Exception("لم يتم تعيين كلمة مرور لهذا الحساب على السيرفر بعد. يرجى الدخول عبر Google أو التواصل مع الإدارة.")

@@ -118,7 +118,7 @@ object LabSecurityManager {
         user: UserAccountEntity?,
         nowMillis: Long = System.currentTimeMillis()
     ): Boolean {
-        if (user == null || !user.active || user.syncStatus == "PENDING_MANAGER_APPROVAL") return false
+        if (user == null || !user.active || com.example.data.remote.CloudErpSyncRepository.isBlockedAccountStatus(user.syncStatus)) return false
         if (user.isSuperAdminAccount()) return true
 
         val tokens = EnterpriseRbacManager.extractActiveRawTokens(user, nowMillis)
@@ -168,7 +168,7 @@ object LabSecurityManager {
         user: UserAccountEntity?,
         nowMillis: Long = System.currentTimeMillis()
     ): Boolean {
-        if (user == null || !user.active || user.syncStatus == "PENDING_MANAGER_APPROVAL") return false
+        if (user == null || !user.active || com.example.data.remote.CloudErpSyncRepository.isBlockedAccountStatus(user.syncStatus)) return false
         if (user.isSuperAdminAccount()) return true
         val tokens = EnterpriseRbacManager.extractActiveRawTokens(user, nowMillis)
         if ("DENY:${LabTokens.APPROVE_FORMULAS}" in tokens ||
@@ -187,7 +187,7 @@ object LabSecurityManager {
         user: UserAccountEntity?,
         nowMillis: Long = System.currentTimeMillis()
     ): Boolean {
-        if (user == null || !user.active || user.syncStatus == "PENDING_MANAGER_APPROVAL") return false
+        if (user == null || !user.active || com.example.data.remote.CloudErpSyncRepository.isBlockedAccountStatus(user.syncStatus)) return false
         if (user.isSuperAdminAccount()) return true
         val tokens = EnterpriseRbacManager.extractActiveRawTokens(user, nowMillis)
         if ("DENY:EXPERIMENTS" in tokens || "VIEW_ONLY" in tokens || "عرض فقط" in tokens) return false
@@ -200,7 +200,7 @@ object LabSecurityManager {
         user: UserAccountEntity?,
         nowMillis: Long = System.currentTimeMillis()
     ): Boolean {
-        if (user == null || !user.active || user.syncStatus == "PENDING_MANAGER_APPROVAL") return false
+        if (user == null || !user.active || com.example.data.remote.CloudErpSyncRepository.isBlockedAccountStatus(user.syncStatus)) return false
         if (user.isSuperAdminAccount()) return true
         val tokens = EnterpriseRbacManager.extractActiveRawTokens(user, nowMillis)
         if ("DENY:QC_DECISION" in tokens || "DENY:APPROVE" in tokens) return false
@@ -214,7 +214,7 @@ object LabSecurityManager {
         user: UserAccountEntity?,
         nowMillis: Long = System.currentTimeMillis()
     ): Boolean {
-        if (user == null || !user.active || user.syncStatus == "PENDING_MANAGER_APPROVAL") return false
+        if (user == null || !user.active || com.example.data.remote.CloudErpSyncRepository.isBlockedAccountStatus(user.syncStatus)) return false
         val role = resolveActorRole(user)
         if (role in setOf(LabActorRole.ADMIN, LabActorRole.LAB_OFFICER, LabActorRole.ACCOUNTANT)) return true
         val tokens = EnterpriseRbacManager.extractActiveRawTokens(user, nowMillis)
@@ -225,7 +225,7 @@ object LabSecurityManager {
         user: UserAccountEntity?,
         nowMillis: Long = System.currentTimeMillis()
     ): Boolean {
-        if (user == null || !user.active || user.syncStatus == "PENDING_MANAGER_APPROVAL") return false
+        if (user == null || !user.active || com.example.data.remote.CloudErpSyncRepository.isBlockedAccountStatus(user.syncStatus)) return false
         val role = resolveActorRole(user)
         return role != LabActorRole.SALES_OFFICER
     }

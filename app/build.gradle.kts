@@ -1,5 +1,7 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
 import java.time.Duration
+import java.time.Instant
+import java.time.temporal.ChronoUnit
 
 plugins {
   alias(libs.plugins.android.application)
@@ -103,10 +105,10 @@ val resolvedVersionName: String =
 val resolvedGitCommit: String =
     (project.findProperty("gitCommit")?.toString()?.trim()?.takeIf { it.isNotBlank() })
         ?: System.getenv("GITHUB_SHA")?.take(8)?.takeIf { it.isNotBlank() }
-        ?: "9a8b7c6d"
+        ?: "00000000"
 val resolvedBuildTimestampUtc: String =
     (project.findProperty("buildTimestampUtc")?.toString()?.trim()?.takeIf { it.isNotBlank() })
-        ?: "2026-11-15T20:00:00Z"
+        ?: Instant.now().truncatedTo(ChronoUnit.SECONDS).toString()
 val cleanVersionNameForBuildId: String =
     resolvedVersionName.removePrefix("v").removePrefix("V").trim()
 val resolvedBuildId: String =
@@ -247,7 +249,7 @@ dependencies {
   implementation(libs.googleid)
   implementation(libs.androidx.biometric)
   implementation(libs.firebase.appcheck.recaptcha)
-  implementation(libs.firebase.appcheck.debug)
+  debugImplementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.logging.interceptor)

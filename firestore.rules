@@ -993,7 +993,7 @@ service cloud.firestore {
         (col in ['system_metadata', 'system_config', 'app_updates', 'config'] && false) ||
         (col in ['deleted_records', 'permission_audit_logs'] && rk == 'MANAGER') ||
         (col == 'deleted_users' && rk == 'MANAGER' &&
-          (!('userCode' in d) || !(d.userCode in ['USR-ADMIN', 'USR-HQ-001'])) &&
+          (!('userCode' in d) || !(d.userCode in ['USR-ADMIN', 'USR-HQ-001', 'USR-PMP-001'])) &&
           (!('username' in d) || !(d.username is string) || d.username.lower() != 'admin')) ||
         (col == 'accounting_accounts' && rk in ['MANAGER', 'ACCOUNTANT']) ||
         (col in ['journal_entries', 'journal_lines'] && rk in ['MANAGER', 'ACCOUNTANT', 'DEPUTY_ACCOUNTANT']) ||
@@ -1021,7 +1021,7 @@ service cloud.firestore {
         rk == 'ADMIN' ||
         (col in ['system_metadata', 'system_config', 'app_updates', 'config'] && false) ||
         (col == 'deleted_users' && rk == 'MANAGER' &&
-          (!('userCode' in resource.data) || !(resource.data.userCode in ['USR-ADMIN', 'USR-HQ-001'])) &&
+          (!('userCode' in resource.data) || !(resource.data.userCode in ['USR-ADMIN', 'USR-HQ-001', 'USR-PMP-001'])) &&
           (!('username' in resource.data) || !(resource.data.username is string) || resource.data.username.lower() != 'admin') &&
           ('userCode' in resource.data) && ('userCode' in d) && d.userCode == resource.data.userCode) ||
         (col == 'deleted_records' && rk == 'MANAGER') ||
@@ -1312,7 +1312,7 @@ service cloud.firestore {
       return isActiveMember(m) && (
         rk == 'ADMIN' ||
         (rk == 'MANAGER' &&
-          (!('userCode' in d) || !(d.userCode in ['USR-ADMIN', 'USR-HQ-001'])) &&
+          (!('userCode' in d) || !(d.userCode in ['USR-ADMIN', 'USR-HQ-001', 'USR-PMP-001'])) &&
           (!('username' in d) || !(d.username is string) || d.username.lower() != 'admin') &&
           ('role' in d) && !isPrivilegedArabicOrEnRole(d.role) &&
           !hasForbiddenAdminPermissions(d) &&
@@ -1349,8 +1349,8 @@ service cloud.firestore {
               : (rk == 'MANAGER' &&
                  !hasForbiddenAdminPermissions(d) &&
                  canMemberUpdateBranch(m, old, d) &&
-                 (!('userCode' in old) || !(old.userCode in ['USR-ADMIN', 'USR-HQ-001'])) &&
-                 (!('userCode' in d) || (('userCode' in old) && d.userCode == old.userCode) || !(d.userCode in ['USR-ADMIN', 'USR-HQ-001'])) &&
+                 (!('userCode' in old) || !(old.userCode in ['USR-ADMIN', 'USR-HQ-001', 'USR-PMP-001'])) &&
+                 (!('userCode' in d) || (('userCode' in old) && d.userCode == old.userCode) || !(d.userCode in ['USR-ADMIN', 'USR-HQ-001', 'USR-PMP-001'])) &&
                  (!('username' in old) || !(old.username is string) || old.username.lower() != 'admin') &&
                  (!('username' in d) || (('username' in old) && d.username == old.username) || !(d.username is string) || d.username.lower() != 'admin') &&
                  (!('role' in old) || !isPrivilegedArabicOrEnRole(old.role)) &&
@@ -1379,7 +1379,7 @@ service cloud.firestore {
         functionUpdateUserAccount(clusterCode);
       allow delete: if isNonAnonymousAuth() && isValidClusterDoc(clusterCode, docId) &&
         resource != null &&
-        (!('userCode' in resource.data) || !(resource.data.userCode in ['USR-ADMIN', 'USR-HQ-001'])) &&
+        (!('userCode' in resource.data) || !(resource.data.userCode in ['USR-ADMIN', 'USR-HQ-001', 'USR-PMP-001'])) &&
         (!('username' in resource.data) || !(resource.data.username is string) || resource.data.username.lower() != 'admin') &&
         (!('linkedUid' in resource.data) || resource.data.linkedUid != request.auth.uid) &&
         (!('remoteServerId' in resource.data) || resource.data.remoteServerId != request.auth.uid) &&
@@ -1700,7 +1700,7 @@ service cloud.firestore {
       return isActiveMember(m) && (
         rk == 'ADMIN' ||
         (rk == 'MANAGER' &&
-          (!('userCode' in d) || !(d.userCode in ['USR-ADMIN', 'USR-HQ-001'])) &&
+          (!('userCode' in d) || !(d.userCode in ['USR-ADMIN', 'USR-HQ-001', 'USR-PMP-001'])) &&
           (!('username' in d) || !(d.username is string) || d.username.lower() != 'admin'))
       );
     }
@@ -1712,7 +1712,7 @@ service cloud.firestore {
       return isActiveMember(m) && (
         rk == 'ADMIN' ||
         (rk == 'MANAGER' &&
-          (!('userCode' in resource.data) || !(resource.data.userCode in ['USR-ADMIN', 'USR-HQ-001'])) &&
+          (!('userCode' in resource.data) || !(resource.data.userCode in ['USR-ADMIN', 'USR-HQ-001', 'USR-PMP-001'])) &&
           (!('username' in resource.data) || !(resource.data.username is string) || resource.data.username.lower() != 'admin') &&
           ('userCode' in resource.data) && ('userCode' in d) && d.userCode == resource.data.userCode)
       );

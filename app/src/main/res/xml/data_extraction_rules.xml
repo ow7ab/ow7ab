@@ -12,6 +12,8 @@
         <exclude domain="sharedpref" path="pmp_security_prefs.xml"/>
         <exclude domain="sharedpref" path="pmp_auth_security_shield_v2.xml"/>
         <exclude domain="sharedpref" path="pmp_update_notification_prefs.xml"/>
+        <exclude domain="sharedpref" path="pmp_enterprise_rbac_v3_prefs.xml"/>
+        <exclude domain="sharedpref" path="pmp_update_manager_prefs.xml"/>
     </cloud-backup>
     <device-transfer>
         <include domain="sharedpref" path="."/>
@@ -21,5 +23,7 @@
         <exclude domain="sharedpref" path="pmp_security_prefs.xml"/>
         <exclude domain="sharedpref" path="pmp_auth_security_shield_v2.xml"/>
         <exclude domain="sharedpref" path="pmp_update_notification_prefs.xml"/>
+        <exclude domain="sharedpref" path="pmp_enterprise_rbac_v3_prefs.xml"/>
+        <exclude domain="sharedpref" path="pmp_update_manager_prefs.xml"/>
     </device-transfer>
 </data-extraction-rules>

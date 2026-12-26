@@ -14,7 +14,7 @@ import {
   computeSessionIntegritySeal,
   verifySessionIntegritySeal
 } from '../services/PasswordSecurity';
-import { resolveUserRoleType } from '../services/SecurityService';
+import { isBlockedAccountSyncStatus, resolveUserRoleType } from '../services/SecurityService';
 import { safeStorageGet, safeStorageRemove, safeStorageSet } from './safeStorage';
 
 export const SESSION_STORAGE_KEY = 'pmp_web_portal_user';
@@ -154,7 +154,7 @@ export async function verifyAndParseStoredSession(
       return { status: 'EXPIRED', account: null, issuedAt };
     }
     const sealOk = await verifySessionIntegritySeal(parsed, maxAgeMs);
-    if (!sealOk || parsed.active === false || parsed.syncStatus === 'PENDING_MANAGER_APPROVAL') {
+    if (!sealOk || parsed.active === false || isBlockedAccountSyncStatus(parsed.syncStatus)) {
       return { status: 'INVALID', account: null };
     }
     const cleanAccount: UserAccount = { ...parsed };

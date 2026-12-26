@@ -553,7 +553,7 @@ jobs:
           fi
 
           mkdir -p /tmp/pmp-fb-tools
-          npm --prefix /tmp/pmp-fb-tools install --no-save --no-audit --no-fund firebase-tools @firebase/rules-unit-testing
+          npm --prefix /tmp/pmp-fb-tools install --no-save --no-audit --no-fund firebase-tools@13.35.1 @firebase/rules-unit-testing@4.0.1
 
           echo "Starting Firebase Auth (9099) & Firestore (8085) emulators and running security + Android unit tests..."
           /tmp/pmp-fb-tools/node_modules/.bin/firebase emulators:exec \

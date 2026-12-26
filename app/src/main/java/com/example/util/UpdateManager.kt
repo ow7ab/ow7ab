@@ -446,8 +446,8 @@ class UpdateManager(private val context: Context) {
         val expectedBuildId = prefs.getString(KEY_EXPECTED_BUILD_ID, null)?.trim().orEmpty()
         if (expectedCode <= 0) return PendingInstallVerification.None
 
-        val actualInstalledCode = getEffectiveVersionCode()
-        val actualInstalledName = getEffectiveVersionName()
+        val actualInstalledCode = getInstalledVersionCode()
+        val actualInstalledName = getInstalledVersionName()
         val actualBuildId = getInstalledBuildId()
 
         return if (actualInstalledCode >= expectedCode) {
@@ -468,17 +468,12 @@ class UpdateManager(private val context: Context) {
     }
 
     private fun recordPendingExpectedUpdate(info: UpdateInfo) {
-        val osCode = getInstalledVersionCode()
         prefs.edit()
             .putInt(KEY_EXPECTED_UPDATE_CODE, info.versionCode)
             .putString(KEY_EXPECTED_UPDATE_NAME, info.versionName)
             .putString(KEY_EXPECTED_BUILD_ID, info.buildId)
             .putString(KEY_EXPECTED_GIT_COMMIT, info.gitCommit)
             .putLong(KEY_EXPECTED_UPDATE_TIMESTAMP, System.currentTimeMillis())
-            .putInt(KEY_VERIFIED_OTA_VERSION_CODE, info.versionCode)
-            .putString(KEY_VERIFIED_OTA_VERSION_NAME, info.versionName)
-            .putString(KEY_VERIFIED_OTA_BUILD_ID, info.buildId.ifBlank { BuildConfig.BUILD_ID })
-            .putInt(KEY_VERIFIED_OTA_BASE_APK_CODE, osCode)
             .apply()
         refreshInstalledVersionState()
     }

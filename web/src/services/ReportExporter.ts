@@ -26,6 +26,14 @@ function triggerPrintHtml(html: string, title = 'مستند رسمي — PMP PAI
     printWindow.document.open();
     printWindow.document.write(html);
     printWindow.document.close();
+    setTimeout(() => {
+      try {
+        printWindow.focus();
+        printWindow.print();
+      } catch {
+        // Ignore popup close/sandbox errors
+      }
+    }, 350);
     return;
   }
 
@@ -225,9 +233,8 @@ export const ReportExporter = {
         <meta charset="UTF-8" />
         <title>${safeTitle} - PMP PAINTS</title>
         <style>
-          @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap');
           body {
-            font-family: 'Cairo', sans-serif;
+            font-family: 'Cairo', 'Segoe UI', Tahoma, Arial, sans-serif;
             margin: 24px;
             color: #0f172a;
             background: #ffffff;
@@ -337,11 +344,6 @@ export const ReportExporter = {
           <div>اعتماد الإدارة المالية والمراجعة</div>
           <div>PMP PAINTS — مستند رسمي معتمد</div>
         </div>
-        <script>
-          window.onload = function() {
-            setTimeout(function() { window.print(); }, 350);
-          };
-        </script>
       </body>
       </html>
     `;
@@ -428,9 +430,8 @@ export const ReportExporter = {
         <meta charset="UTF-8" />
         <title>كشف حساب العميل: ${safeName} - PMP PAINTS</title>
         <style>
-          @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap');
           body {
-            font-family: 'Cairo', sans-serif;
+            font-family: 'Cairo', 'Segoe UI', Tahoma, Arial, sans-serif;
             margin: 24px;
             color: #0f172a;
             background: #ffffff;
@@ -636,11 +637,6 @@ export const ReportExporter = {
           <div>توقيع ومصادقة العميل: ${safeName}</div>
           <div>PMP PAINTS — مستند رسمي معتمد</div>
         </div>
-        <script>
-          window.onload = function() {
-            setTimeout(function() { window.print(); }, 350);
-          };
-        </script>
       </body>
       </html>
     `;
@@ -703,8 +699,7 @@ export const ReportExporter = {
         <meta charset="UTF-8" />
         <title>كشف حساب الخزنة: ${safeBox} (${safeCur}) - PMP PAINTS</title>
         <style>
-          @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap');
-          body { font-family: 'Cairo', sans-serif; margin: 24px; color: #0f172a; background: #ffffff; }
+          body { font-family: 'Cairo', 'Segoe UI', Tahoma, Arial, sans-serif; margin: 24px; color: #0f172a; background: #ffffff; }
           .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #dc2626; padding-bottom: 14px; margin-bottom: 18px; }
           .brand h1 { margin: 0; color: #dc2626; font-size: 22px; font-weight: 800; }
           .brand p { margin: 4px 0 0; font-size: 12px; color: #475569; }
@@ -805,11 +800,6 @@ export const ReportExporter = {
           <div>أمين الخزنة / المحاسب المختص</div>
           <div>اعتماد الإدارة المالية — PMP PAINTS</div>
         </div>
-        <script>
-          window.onload = function() {
-            setTimeout(function() { window.print(); }, 350);
-          };
-        </script>
       </body>
       </html>
     `;

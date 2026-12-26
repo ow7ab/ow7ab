@@ -9,7 +9,7 @@
  */
 
 import { FormulationVersion, LabFormulation, UserAccount } from '../types/erp';
-import { isSuperAdminAccount } from './SecurityService';
+import { isBlockedAccountSyncStatus, isSuperAdminAccount } from './SecurityService';
 
 export type LabActorRole =
   | 'ADMIN'
@@ -104,7 +104,7 @@ export function resolveLabActorRole(user?: Partial<UserAccount> | null): LabActo
 }
 
 export function canViewSecretFormulas(user?: Partial<UserAccount> | null): boolean {
-  if (!user || user.active === false || user.syncStatus === 'PENDING_MANAGER_APPROVAL') return false;
+  if (!user || user.active === false || isBlockedAccountSyncStatus(user.syncStatus)) return false;
   if (isSuperAdminAccount(user as UserAccount)) return true;
 
   const tokens = extractActiveTokens(user);
@@ -151,7 +151,7 @@ export function canCreateOrEditFormulas(user?: Partial<UserAccount> | null): boo
 }
 
 export function canApproveFormulas(user?: Partial<UserAccount> | null): boolean {
-  if (!user || user.active === false || user.syncStatus === 'PENDING_MANAGER_APPROVAL') return false;
+  if (!user || user.active === false || isBlockedAccountSyncStatus(user.syncStatus)) return false;
   if (isSuperAdminAccount(user as UserAccount)) return true;
   const tokens = extractActiveTokens(user);
   if (
@@ -170,7 +170,7 @@ export function canApproveFormulas(user?: Partial<UserAccount> | null): boolean 
 }
 
 export function canLogLabExperiments(user?: Partial<UserAccount> | null): boolean {
-  if (!user || user.active === false || user.syncStatus === 'PENDING_MANAGER_APPROVAL') return false;
+  if (!user || user.active === false || isBlockedAccountSyncStatus(user.syncStatus)) return false;
   if (isSuperAdminAccount(user as UserAccount)) return true;
   const tokens = extractActiveTokens(user);
   if (tokens.has('DENY:EXPERIMENTS') || tokens.has('VIEW_ONLY') || tokens.has('عرض فقط')) return false;
@@ -179,7 +179,7 @@ export function canLogLabExperiments(user?: Partial<UserAccount> | null): boolea
 }
 
 export function canDecideQcGate(user?: Partial<UserAccount> | null): boolean {
-  if (!user || user.active === false || user.syncStatus === 'PENDING_MANAGER_APPROVAL') return false;
+  if (!user || user.active === false || isBlockedAccountSyncStatus(user.syncStatus)) return false;
   if (isSuperAdminAccount(user as UserAccount)) return true;
   const tokens = extractActiveTokens(user);
   if (tokens.has('DENY:QC_DECISION') || tokens.has('DENY:APPROVE')) return false;
@@ -188,7 +188,7 @@ export function canDecideQcGate(user?: Partial<UserAccount> | null): boolean {
 }
 
 export function canViewFormulaCosts(user?: Partial<UserAccount> | null): boolean {
-  if (!user || user.active === false || user.syncStatus === 'PENDING_MANAGER_APPROVAL') return false;
+  if (!user || user.active === false || isBlockedAccountSyncStatus(user.syncStatus)) return false;
   const role = resolveLabActorRole(user);
   if (role === 'ADMIN' || role === 'LAB_OFFICER' || role === 'ACCOUNTANT') return true;
   const tokens = extractActiveTokens(user);
@@ -196,7 +196,7 @@ export function canViewFormulaCosts(user?: Partial<UserAccount> | null): boolean
 }
 
 export function canViewRawMaterialRegistry(user?: Partial<UserAccount> | null): boolean {
-  if (!user || user.active === false || user.syncStatus === 'PENDING_MANAGER_APPROVAL') return false;
+  if (!user || user.active === false || isBlockedAccountSyncStatus(user.syncStatus)) return false;
   return resolveLabActorRole(user) !== 'SALES_OFFICER';
 }
 

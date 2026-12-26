@@ -3,7 +3,6 @@ import {
   User,
   onAuthStateChanged,
   signOut as fbSignOut,
-  signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
@@ -15,7 +14,8 @@ import { UserAccount, UserRoleType } from '../types/erp';
 import {
   resolveUserRoleType,
   checkActionPermission,
-  checkModuleAccess
+  checkModuleAccess,
+  isBlockedAccountSyncStatus
 } from '../services/SecurityService';
 import { AccountService } from '../services/AccountService';
 import { ErpDataService, safeId } from '../services/ErpDataService';
@@ -284,7 +284,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (
             matched &&
             matched.active &&
-            matched.syncStatus !== 'PENDING_MANAGER_APPROVAL' &&
+            !isBlockedAccountSyncStatus(matched.syncStatus) &&
             !linkedAccountRef.current &&
             !explicitSignOutRef.current &&
             !isSwitchingAccountRef.current
@@ -337,7 +337,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           return;
         }
         const d = snap.data() || {};
-        if (d.active === false || d.syncStatus === 'PENDING_MANAGER_APPROVAL') {
+        if (d.active === false || isBlockedAccountSyncStatus(d.syncStatus)) {
           setSessionExpiredNotice('تم تجميد الحساب أو تعليق صلاحياته من قبل الإدارة.');
           persistSession(null);
           return;
@@ -375,6 +375,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       unsubDeleted();
     };
   }, [linkedAccount?.userCode, currentUser?.uid, persistSession]);
+
+  // Idle session auto-lock (30 minutes of inactivity) for Web & Desktop portals
+  useEffect(() => {
+    if (!linkedAccount || typeof window === 'undefined') return;
+    const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const resetTimer = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        explicitSignOutRef.current = true;
+        setSessionExpiredNotice('تم إغلاق الجلسة تلقائياً لعدم النشاط لمدة 30 دقيقة لحماية بيانات الشركة.');
+        persistSession(null);
+        void fbSignOut(auth).catch(() => {});
+      }, IDLE_TIMEOUT_MS);
+    };
+    const events: Array<keyof WindowEventMap> = ['mousedown', 'keydown', 'touchstart', 'scroll'];
+    events.forEach((evt) => window.addEventListener(evt, resetTimer, { passive: true }));
+    resetTimer();
+    return () => {
+      if (timer) clearTimeout(timer);
+      events.forEach((evt) => window.removeEventListener(evt, resetTimer));
+    };
+  }, [linkedAccount?.userCode, persistSession]);
 
   const userRoleType: UserRoleType = resolveUserRoleType(linkedAccount);
   const isSuperAdmin = userRoleType === 'SUPER_ADMIN';
@@ -432,90 +455,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       }
 
-      // 1. Always enforce clean session isolation before Firebase authentication (never retain anonymous/prior UID)
       assertTrustedAuthDomain();
-      if (auth.currentUser) {
-        isSwitchingAccountRef.current = true;
-        try {
-          await fbSignOut(auth).catch(() => {});
-        } finally {
-          isSwitchingAccountRef.current = false;
-        }
-      }
-
-      const candidateEmails = buildUsernameAuthEmailCandidates(cleanUser);
-      let signedInFbUser: User | null = null;
-      let lastFbErr: any = null;
-      for (const candidateEmail of candidateEmails) {
-        try {
-          const cred = await signInWithEmailAndPassword(auth, candidateEmail, cleanPin);
-          signedInFbUser = cred.user;
-          break;
-        } catch (err: any) {
-          lastFbErr = err;
-        }
-      }
-
-      const errText = `${lastFbErr?.code || ''} ${lastFbErr?.message || ''}`.toLowerCase();
-      if (!signedInFbUser && (errText.includes('api-key-not-valid') || errText.includes('api key not valid'))) {
-        throw new Error(
-          'مفتاح ربط Firebase API غير صالح أو مقيد حالياً في Google Cloud Console. يرجى تحديث المفتاح الصالح في إعدادات Firebase.'
-        );
-      }
-      if (!signedInFbUser && lastFbErr?.code === 'auth/unauthorized-domain') {
-        const host = typeof window !== 'undefined' ? window.location.hostname : '';
-        throw new Error(
-          `النطاق الحالي (${host}) غير مضاف في النطاقات المصرح بها في Firebase Auth (Authorized Domains). يرجى إضافته من لوحة Firebase.`
-        );
-      }
-
-      if (signedInFbUser) {
-        await signedInFbUser.getIdToken(true).catch(() => {});
-        await AccountService.ensureOwnClusterMemberRegistration(
-          null,
-          signedInFbUser.uid,
-          signedInFbUser.email || candidateEmails[0]
-        ).catch(() => {});
-        const matchedViaFb = await AccountService.findSignedInUserAccount(signedInFbUser);
-        if (matchedViaFb) {
-          validateAccountAccessState(matchedViaFb);
-          await AccountService.ensureOwnClusterMemberRegistration(
-            matchedViaFb,
-            signedInFbUser.uid,
-            signedInFbUser.email || candidateEmails[0]
-          ).catch(() => {});
-          if (resolveUserRoleType(matchedViaFb) === 'SUPER_ADMIN') {
-            void AccountService.syncExistingLinkedAccountsMembership();
-          }
-          void ErpDataService.flushPendingAuditLogs();
-          LoginRateLimiter.recordSuccess(cleanUser);
-          await ErpDataService.logAudit(
-            matchedViaFb.username,
-            'WEB_LOGIN_SUCCESS',
-            `دخول ناجح (${matchedViaFb.role} - ${matchedViaFb.branch})`
-          );
-          persistSession(matchedViaFb, cleanUser.includes('@') ? 'EMAIL_PASSWORD' : 'USERNAME_PIN');
-          return;
-        }
-        await fbSignOut(auth).catch(() => {});
-        throw new Error('تم التحقق من كلمة المرور لكن هذا الحساب غير مربوط بسجل موظف معتمد في المنظومة.');
-      }
-
-      const rl = LoginRateLimiter.recordFailure(cleanUser);
       await ErpDataService.logAudit(
         cleanUser,
-        rl.locked ? 'WEB_LOGIN_LOCKED_OUT' : 'WEB_LOGIN_FAILED',
-        rl.locked
-          ? `تجاوز الحد الأقصى للمحاولات الفاشلة وتم الحظر لمدة ${formatLockDurationAr(rl.remainingSeconds)}`
-          : `فشل التحقق السحابي للمستخدم (${cleanUser}): ${lastFbErr?.code || 'invalid-credentials'}`
+        'WEB_LOGIN_PASSWORD_DISABLED',
+        'تم رفض محاولة تسجيل الدخول بكلمة مرور مباشرة وفق سياسة المصادقة الموحدة (حساب Google المعتمد فقط)'
       ).catch(() => {});
-      if (rl.locked) {
-        throw new Error(
-          `تم تجاوز الحد المسموح للمحاولات. تم إيقاف الدخول مؤقتاً لمدة ${formatLockDurationAr(rl.remainingSeconds)}.`
-        );
-      }
       throw new Error(
-        `بيانات الدخول غير صحيحة أو لم يتم تفعيل كلمة مرور سحابية لهذا الحساب بعد (متبقي ${rl.attemptsRemaining} محاولات).`
+        'تم إيقاف تسجيل الدخول المباشر بكلمة المرور وفق سياسة الأمان الموحدة للشركة. يرجى استخدام حساب Google الفردي المعتمد من الإدارة.'
       );
     } finally {
       isSubmittingRef.current = false;
@@ -549,71 +496,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       }
 
-      let fbCredUser: User | null = null;
-      let fbAuthError: any = null;
-      const emailCandidates = buildUsernameAuthEmailCandidates(cleanEmail);
-
-      if (emailCandidates.length === 0) {
-        throw new Error('يرجى إدخال بريد إلكتروني صحيح أو استخدام تبويب اسم المستخدم والرمز السري.');
-      }
-
       assertTrustedAuthDomain();
-      if (auth.currentUser) {
-        isSwitchingAccountRef.current = true;
-        try {
-          await fbSignOut(auth).catch(() => {});
-        } finally {
-          isSwitchingAccountRef.current = false;
-        }
-      }
-
-      for (const candidate of emailCandidates) {
-        try {
-          const cred = await signInWithEmailAndPassword(auth, candidate, cleanPass);
-          fbCredUser = cred.user;
-          break;
-        } catch (err: any) {
-          fbAuthError = err;
-        }
-      }
-
-      if (fbCredUser) {
-        await fbCredUser.getIdToken(true).catch(() => {});
-        await AccountService.ensureOwnClusterMemberRegistration(null, fbCredUser.uid, fbCredUser.email || cleanEmail).catch(() => {});
-        const matched = await AccountService.findSignedInUserAccount(fbCredUser);
-        if (matched) {
-          validateAccountAccessState(matched);
-          await AccountService.ensureOwnClusterMemberRegistration(matched, fbCredUser.uid, fbCredUser.email || cleanEmail).catch(() => {});
-          if (resolveUserRoleType(matched) === 'SUPER_ADMIN') {
-            void AccountService.syncExistingLinkedAccountsMembership();
-          }
-          void ErpDataService.flushPendingAuditLogs();
-          LoginRateLimiter.recordSuccess(cleanEmail);
-          await ErpDataService.logAudit(matched.username, 'WEB_LOGIN_EMAIL', `تسجيل دخول عبر البريد ${fbCredUser.email || cleanEmail}`);
-          persistSession(matched, 'EMAIL_PASSWORD');
-          return;
-        }
-        await fbSignOut(auth).catch(() => {});
-        throw new Error('تم التحقق من كلمة المرور لكن هذا البريد غير مرتبط بسجل موظف معتمد في المنظومة.');
-      }
-
-      const rl = LoginRateLimiter.recordFailure(cleanEmail);
       await ErpDataService.logAudit(
         cleanEmail,
-        rl.locked ? 'WEB_LOGIN_LOCKED_OUT' : 'WEB_LOGIN_FAILED',
-        `فشل تسجيل الدخول بالبريد ${cleanEmail}`
+        'WEB_LOGIN_PASSWORD_DISABLED',
+        'تم رفض محاولة تسجيل الدخول بالبريد وكلمة المرور وفق سياسة المصادقة الموحدة (حساب Google المعتمد فقط)'
       ).catch(() => {});
-      if (rl.locked) {
-        throw new Error(
-          `تم تجاوز الحد المسموح للمحاولات. تم إيقاف الدخول مؤقتاً لمدة ${formatLockDurationAr(rl.remainingSeconds)}.`
-        );
-      }
       throw new Error(
-        fbAuthError?.code === 'auth/wrong-password' || fbAuthError?.code === 'auth/invalid-credential'
-          ? 'بيانات البريد الإلكتروني أو كلمة المرور غير صحيحة. يرجى التحقق والمحاولة مرة أخرى.'
-          : fbAuthError?.code === 'auth/user-not-found'
-          ? 'لا يوجد حساب مفعّل بهذا البريد الإلكتروني. يرجى التأكد من البيانات أو مراجعة مدير النظام.'
-          : 'تعذر التحقق من البريد الإلكتروني وكلمة المرور. يرجى التحقق من البيانات والمحاولة مجدداً.'
+        'تم إيقاف تسجيل الدخول المباشر بالبريد وكلمة المرور وفق سياسة الأمان الموحدة للشركة. يرجى استخدام حساب Google الفردي المعتمد من الإدارة.'
       );
     } finally {
       isSubmittingRef.current = false;
@@ -675,49 +565,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       if (!targetAccount) {
-        // Fallback: direct Firebase Auth email/password transition if no active Firestore directory session
-        const candidates = buildUsernameAuthEmailCandidates(cleanId);
-        if (candidates.length === 0) {
-          throw new Error('يرجى إدخال البريد الإلكتروني أو اسم المستخدم الصحيح للتبديل.');
-        }
-
-        isSwitchingAccountRef.current = true;
-        try {
-          let signedCred: Awaited<ReturnType<typeof signInWithEmailAndPassword>> | null = null;
-          for (const emailCand of candidates) {
-            try {
-              signedCred = await signInWithEmailAndPassword(auth, emailCand, cleanSecret);
-              break;
-            } catch {
-              // Try next candidate
-            }
-          }
-          if (!signedCred) {
-            const rl = LoginRateLimiter.recordFailure(cleanId);
-            throw new Error(
-              rl.locked
-                ? `تم قفل المحاولات مؤقتاً لمدة ${formatLockDurationAr(rl.remainingSeconds)}.`
-                : `تعذر التحقق من بيانات الحساب المستهدف (متبقي ${rl.attemptsRemaining} محاولات).`
-            );
-          }
-
-          explicitSignOutRef.current = false;
-          await signedCred.user.getIdToken(true).catch(() => {});
-          setCurrentUser(signedCred.user);
-          await AccountService.ensureOwnClusterMemberRegistration(null, signedCred.user.uid, signedCred.user.email).catch(() => {});
-          targetAccount = await AccountService.findSignedInUserAccount(signedCred.user);
-          if (!targetAccount) {
-            throw new Error('الحساب غير مرتبط بسجل موظف معتمد في المنظومة.');
-          }
-          validateAccountAccessState(targetAccount);
-          await AccountService.ensureOwnClusterMemberRegistration(targetAccount, signedCred.user.uid, signedCred.user.email).catch(() => {});
-          if (resolveUserRoleType(targetAccount) === 'SUPER_ADMIN') {
-            void AccountService.syncExistingLinkedAccountsMembership();
-          }
-          void ErpDataService.flushPendingAuditLogs();
-        } finally {
-          isSwitchingAccountRef.current = false;
-        }
+        const rl = LoginRateLimiter.recordFailure(cleanId);
+        throw new Error(
+          rl.locked
+            ? `تم قفل المحاولات مؤقتاً لمدة ${formatLockDurationAr(rl.remainingSeconds)}.`
+            : `تعذر التحقق من بيانات الحساب المستهدف؛ لتبديل الهوية بالكامل يرجى تسجيل الخروج والدخول بحساب Google الفردي المعتمد (متبقي ${rl.attemptsRemaining} محاولات).`
+        );
       }
 
       LoginRateLimiter.recordSuccess(cleanId);
