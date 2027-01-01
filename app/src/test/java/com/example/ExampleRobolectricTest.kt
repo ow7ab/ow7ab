@@ -145,6 +145,8 @@ class ExampleRobolectricTest {
       }
     }
 
+    composeTestRule.onNodeWithTag("google_sign_in_primary_button").performScrollTo().assertIsDisplayed()
+    composeTestRule.onNodeWithTag("cloud_session_status_strip").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithTag("login_submit_button").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithTag("biometric_login_button").performScrollTo().assertIsDisplayed()
     composeTestRule.onNodeWithTag("google_sign_in_button").performScrollTo().assertIsDisplayed()

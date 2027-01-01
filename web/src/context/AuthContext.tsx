@@ -47,6 +47,70 @@ function formatLockDurationAr(seconds: number): string {
   return `${mins} دقيقة`;
 }
 
+export interface PendingApprovalNotice {
+  email: string;
+  displayName?: string;
+  status: 'PENDING' | 'UNVERIFIED' | 'BLOCKED' | 'UNREGISTERED';
+  messageAr: string;
+  messageEn: string;
+}
+
+function translateWebAuthError(err: any): { ar: string; en: string } {
+  const code = String(err?.code || '').toLowerCase();
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
+  switch (code) {
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return {
+        ar: 'تم إغلاق نافذة تسجيل الدخول عبر Google قبل إتمام العملية. اضغط الزر للمحاولة مجدداً.',
+        en: 'Google sign-in popup was closed before finishing. Click the button to try again.'
+      };
+    case 'auth/unauthorized-domain':
+      return {
+        ar: `النطاق الحالي (${host}) غير مضاف في النطاقات المصرح بها في Firebase Auth (Authorized Domains). يرجى إضافته من لوحة Firebase.`,
+        en: `Current domain (${host}) is not listed under Firebase Auth Authorized Domains.`
+      };
+    case 'auth/network-request-failed':
+      return {
+        ar: 'تعذر الاتصال بخوادم Google للمصادقة. يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى.',
+        en: 'Network error while connecting to Google Auth. Please check your connection and retry.'
+      };
+    case 'auth/user-disabled':
+      return {
+        ar: 'تم تعطيل حساب Google هذا من قبل الإدارة. يرجى التواصل مع مدير النظام.',
+        en: 'This Google account has been disabled by administration.'
+      };
+    case 'auth/too-many-requests':
+      return {
+        ar: 'تم إيقاف المحاولات مؤقتاً بسبب كثرة الطلبات. يرجى الانتظار بضع دقائق ثم المحاولة مجدداً.',
+        en: 'Too many requests. Please wait a few minutes and try again.'
+      };
+    case 'auth/operation-not-allowed':
+      return {
+        ar: 'تسجيل الدخول عبر Google غير مفعل حالياً في إعدادات Firebase Auth.',
+        en: 'Google Sign-In is currently not enabled in Firebase Auth settings.'
+      };
+    case 'auth/web-storage-unsupported':
+      return {
+        ar: 'المتصفح يمنع التخزين المحلي المطلوب للمصادقة. يرجى السماح بملفات تعريف الارتباط أو استخدام متصفح حديث.',
+        en: 'Browser storage is blocked. Please enable cookies/storage or use a modern browser.'
+      };
+    case 'auth/internal-error':
+      return {
+        ar: 'حدث خطأ مؤقت في خدمة المصادقة السحابية. يرجى إعادة المحاولة.',
+        en: 'Temporary authentication service error. Please try again.'
+      };
+    default:
+      if (err?.message && !String(err.message).startsWith('Firebase:')) {
+        return { ar: String(err.message), en: String(err.message) };
+      }
+      return {
+        ar: 'تعذر إتمام تسجيل الدخول عبر Google حالياً. يرجى المحاولة مرة أخرى.',
+        en: 'Unable to complete Google sign-in right now. Please try again.'
+      };
+  }
+}
+
 interface AuthContextType {
   currentUser: User | null;
   linkedAccount: UserAccount | null;
@@ -60,12 +124,17 @@ interface AuthContextType {
   currentDeviceId: string;
   deviceSessions: DeviceSessionRecord[];
   sessionExpiredNotice: string | null;
+  pendingApprovalNotice: PendingApprovalNotice | null;
+  authRedirectError: string | null;
   clearSessionExpiredNotice: () => void;
+  clearPendingApprovalNotice: () => void;
+  clearAuthRedirectError: () => void;
   canAccessModule: (moduleName: string) => boolean;
   canPerformAction: (actionToken: string) => boolean;
   loginWithEmail: (email: string, pass: string) => Promise<void>;
   loginWithUsernamePin: (username: string, pin: string) => Promise<void>;
-  loginWithGoogle: () => Promise<void>;
+  loginWithGoogle: () => Promise<'APPROVED' | 'PENDING' | 'BLOCKED' | 'UNVERIFIED' | 'REDIRECT'>;
+  recheckGoogleApproval: () => Promise<'APPROVED' | 'PENDING' | 'BLOCKED' | 'UNVERIFIED'>;
   switchAccount: (identifier: string, secret: string) => Promise<UserAccount>;
   revokeDeviceSession: (deviceId: string) => Promise<void>;
   requestPasswordReset: (email: string) => Promise<void>;
@@ -86,12 +155,17 @@ const AuthContext = createContext<AuthContextType>({
   currentDeviceId: '',
   deviceSessions: [],
   sessionExpiredNotice: null,
+  pendingApprovalNotice: null,
+  authRedirectError: null,
   clearSessionExpiredNotice: () => {},
+  clearPendingApprovalNotice: () => {},
+  clearAuthRedirectError: () => {},
   canAccessModule: () => false,
   canPerformAction: () => false,
   loginWithEmail: async () => {},
   loginWithUsernamePin: async () => {},
-  loginWithGoogle: async () => {},
+  loginWithGoogle: async () => 'PENDING',
+  recheckGoogleApproval: async () => 'PENDING',
   switchAccount: async () => {
     throw new Error('AuthProvider not initialized');
   },
@@ -109,9 +183,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [currentDeviceId] = useState<string>(() => getOrCreateDeviceId());
   const [deviceSessions, setDeviceSessions] = useState<DeviceSessionRecord[]>(() => readDeviceSessions());
   const [sessionExpiredNotice, setSessionExpiredNotice] = useState<string | null>(null);
+  const [pendingApprovalNotice, setPendingApprovalNotice] = useState<PendingApprovalNotice | null>(null);
+  const [authRedirectError, setAuthRedirectError] = useState<string | null>(null);
 
   // Refs eliminate stale closures in onAuthStateChanged & prevent race conditions on switch/logout/double-submit
   const linkedAccountRef = useRef<UserAccount | null>(null);
+  const loginMethodRef = useRef<AuthLoginMethod>('GOOGLE_OPTIONAL');
   const explicitSignOutRef = useRef<boolean>(false);
   const isSubmittingRef = useRef<boolean>(false);
   const isSwitchingAccountRef = useRef<boolean>(false);
@@ -120,16 +197,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setSessionExpiredNotice(null);
   }, []);
 
+  const clearPendingApprovalNotice = useCallback(() => {
+    setPendingApprovalNotice(null);
+  }, []);
+
+  const clearAuthRedirectError = useCallback(() => {
+    setAuthRedirectError(null);
+  }, []);
+
   const persistSession = useCallback(
-    (account: UserAccount | null, loginMethod: AuthLoginMethod = 'USERNAME_PIN') => {
+    (account: UserAccount | null, loginMethod?: AuthLoginMethod) => {
       if (account) {
+        const effectiveMethod = loginMethod || loginMethodRef.current || 'GOOGLE_OPTIONAL';
+        loginMethodRef.current = effectiveMethod;
         explicitSignOutRef.current = false;
         const issuedAt = Date.now();
         const sanitized = sanitizeAccountForSession(account);
         linkedAccountRef.current = sanitized;
         setLinkedAccount(sanitized);
         setSessionExpiredNotice(null);
-        setDeviceSessions(registerOrUpdateDeviceSession(sanitized, loginMethod, currentDeviceId, issuedAt));
+        setPendingApprovalNotice(null);
+        setAuthRedirectError(null);
+        setDeviceSessions(registerOrUpdateDeviceSession(sanitized, effectiveMethod, currentDeviceId, issuedAt));
         void UnifiedSyncServer.registerOrHeartbeatNode({
           userCode: sanitized.userCode,
           username: sanitized.username,
@@ -137,7 +226,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           status: 'ONLINE'
         });
 
-        void createSealedSessionJson(sanitized, issuedAt, loginMethod, currentDeviceId)
+        void createSealedSessionJson(sanitized, issuedAt, effectiveMethod, currentDeviceId)
           .then((payloadStr) => {
             safeStorageSet(SESSION_STORAGE_KEY, payloadStr);
             const desktopBridge = getDesktopBridge();
@@ -180,11 +269,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         if (restored.status === 'VALID' && restored.account) {
           linkedAccountRef.current = restored.account;
+          loginMethodRef.current = restored.loginMethod || 'GOOGLE_OPTIONAL';
           setLinkedAccount(restored.account);
           setDeviceSessions(
             registerOrUpdateDeviceSession(
               restored.account,
-              restored.loginMethod || 'USERNAME_PIN',
+              loginMethodRef.current,
               restored.deviceId || currentDeviceId
             )
           );
@@ -220,7 +310,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     void validateStoredSession();
 
-    // Re-check session expiry when tab regains focus or visibility
     const onVisibilityOrFocus = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (linkedAccountRef.current) {
@@ -255,12 +344,130 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => unsubTomb();
   }, [currentUser?.uid]);
 
-  // Firebase Auth listener + optional Google redirect completion + zero-trust session sync
+  const validateAccountAccessState = useCallback((account: UserAccount) => {
+    const status = String(account.syncStatus || '').trim().toUpperCase();
+    if (status === 'PENDING_MANAGER_APPROVAL') {
+      throw new Error('حسابك بانتظار موافقة مدير النظام وتفعيل الصلاحيات.');
+    }
+    if (status === 'SUSPENDED' || status === 'DISABLED' || status === 'REJECTED' || status === 'DELETED' || !account.active) {
+      throw new Error('تم تجميد هذا الحساب من قبل الإدارة. يرجى مراجعة مدير النظام.');
+    }
+  }, []);
+
+  const completeVerifiedGoogleUser = useCallback(
+    async (
+      fbUser: User,
+      source: 'POPUP' | 'REDIRECT' | 'RESTORE' | 'RECHECK'
+    ): Promise<'APPROVED' | 'PENDING' | 'BLOCKED' | 'UNVERIFIED'> => {
+      const email = (fbUser?.email || '').trim().toLowerCase();
+      if (!email) {
+        await fbSignOut(auth).catch(() => {});
+        setPendingApprovalNotice({
+          email: '',
+          status: 'UNVERIFIED',
+          messageAr: 'لم يتم استلام البريد الإلكتروني من حساب Google. يرجى اختيار حساب Google صالح.',
+          messageEn: 'No email address was received from Google. Please choose a valid Google account.'
+        });
+        return 'UNVERIFIED';
+      }
+
+      if (!fbUser.emailVerified) {
+        explicitSignOutRef.current = true;
+        await fbSignOut(auth).catch(() => {});
+        setPendingApprovalNotice({
+          email,
+          displayName: fbUser.displayName || undefined,
+          status: 'UNVERIFIED',
+          messageAr: 'يجب أن يكون البريد الإلكتروني لحساب Google موثقاً ومعتمداً من إدارة النظام.',
+          messageEn: 'Your Google email address must be verified and approved by company administration.'
+        });
+        return 'UNVERIFIED';
+      }
+
+      const resolution = await AccountService.resolveGoogleSignInStatus(fbUser);
+      if (resolution.status === 'APPROVED' && resolution.account) {
+        const matched = resolution.account;
+        validateAccountAccessState(matched);
+        if (resolveUserRoleType(matched) === 'SUPER_ADMIN') {
+          void AccountService.syncExistingLinkedAccountsMembership();
+        }
+        void ErpDataService.flushPendingAuditLogs();
+        LoginRateLimiter.recordSuccess(email);
+        if (source !== 'RESTORE') {
+          await ErpDataService.logAudit(
+            matched.username,
+            'WEB_LOGIN_GOOGLE',
+            `تسجيل دخول موحد عبر حساب Google المعتمد (${email})`
+          ).catch(() => {});
+        }
+        persistSession(matched, 'GOOGLE_OPTIONAL');
+        return 'APPROVED';
+      }
+
+      if (resolution.status === 'BLOCKED') {
+        explicitSignOutRef.current = true;
+        await fbSignOut(auth).catch(() => {});
+        setPendingApprovalNotice({
+          email,
+          displayName: fbUser.displayName || undefined,
+          status: 'BLOCKED',
+          messageAr: resolution.reasonAr,
+          messageEn: resolution.reasonEn
+        });
+        return 'BLOCKED';
+      }
+
+      if (resolution.status === 'PENDING') {
+        explicitSignOutRef.current = true;
+        await fbSignOut(auth).catch(() => {});
+        setPendingApprovalNotice({
+          email,
+          displayName: fbUser.displayName || undefined,
+          status: 'PENDING',
+          messageAr: resolution.reasonAr,
+          messageEn: resolution.reasonEn
+        });
+        return 'PENDING';
+      }
+
+      // Unregistered verified Google account -> register single pending request for admin review (never auto-approve)
+      await AccountService.submitPendingGoogleRequest(email, fbUser.displayName || email.split('@')[0]).catch(
+        (reqErr) => {
+          console.warn('Pending request submission note:', reqErr);
+        }
+      );
+      explicitSignOutRef.current = true;
+      await fbSignOut(auth).catch(() => {});
+      setPendingApprovalNotice({
+        email,
+        displayName: fbUser.displayName || undefined,
+        status: 'PENDING',
+        messageAr:
+          'تم إرسال طلب ربط حساب Google الخاص بك إلى مدير النظام بنجاح. بمجرد تفعيل الحساب وتحديد الصلاحيات يمكنك الدخول مباشرة.',
+        messageEn:
+          'Your Google account access request has been sent to the administrator. Once approved, you can sign in directly.'
+      });
+      return 'PENDING';
+    },
+    [persistSession, validateAccountAccessState]
+  );
+
+  // Firebase Auth listener + Google redirect completion with real error surfacing
   // Uses linkedAccountRef, explicitSignOutRef & isSwitchingAccountRef so switching or signing out NEVER bounces back
   useEffect(() => {
-    void getRedirectResult(auth).catch(() => null);
+    void getRedirectResult(auth)
+      .then(async (redirectResult) => {
+        if (redirectResult?.user && !isSwitchingAccountRef.current && !isSubmittingRef.current) {
+          await completeVerifiedGoogleUser(redirectResult.user, 'REDIRECT');
+        }
+      })
+      .catch((redirectErr: any) => {
+        const translated = translateWebAuthError(redirectErr);
+        setAuthRedirectError(translated.ar);
+      });
+
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      if (isSwitchingAccountRef.current) {
+      if (isSwitchingAccountRef.current || isSubmittingRef.current) {
         return;
       }
       if (user?.isAnonymous) {
@@ -271,7 +478,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       setCurrentUser(user);
       if (!user) {
-        // If Firebase session vanished while not explicitly suppressed offline, clear cached privilege only when explicit sign-out happened
         if (explicitSignOutRef.current && linkedAccountRef.current) {
           persistSession(null);
         }
@@ -280,24 +486,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       if (!linkedAccountRef.current && !explicitSignOutRef.current) {
         try {
-          const matched = await AccountService.findSignedInUserAccount(user);
-          if (
-            matched &&
-            matched.active &&
-            !isBlockedAccountSyncStatus(matched.syncStatus) &&
-            !linkedAccountRef.current &&
-            !explicitSignOutRef.current &&
-            !isSwitchingAccountRef.current
-          ) {
-            await AccountService.ensureOwnClusterMemberRegistration(matched, user.uid, user.email).catch(() => {});
-            if (resolveUserRoleType(matched) === 'SUPER_ADMIN') {
-              void AccountService.syncExistingLinkedAccountsMembership();
-            }
-            void ErpDataService.flushPendingAuditLogs();
-            persistSession(matched, 'EMAIL_PASSWORD');
-            setIsLoading(false);
-            return;
-          }
+          await completeVerifiedGoogleUser(user, 'RESTORE');
         } catch (err) {
           console.warn('Linked account sync note:', err);
         }
@@ -306,7 +495,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
     return () => unsubscribe();
-  }, [persistSession]);
+  }, [completeVerifiedGoogleUser, persistSession]);
 
   // Live session security listener: watches Firestore user_accounts & deleted_users so suspended/deleted/spoofed sessions terminate immediately
   useEffect(() => {
@@ -364,7 +553,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           refreshed.fullName !== currentAcc.fullName ||
           refreshed.username !== currentAcc.username
         ) {
-          persistSession(refreshed, 'USERNAME_PIN');
+          persistSession(refreshed, loginMethodRef.current);
         }
       },
       () => {}
@@ -412,19 +601,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return checkActionPermission(linkedAccount, actionToken);
   };
 
-  const validateAccountAccessState = (account: UserAccount) => {
-    const status = String(account.syncStatus || '').trim().toUpperCase();
-    if (status === 'PENDING_MANAGER_APPROVAL') {
-      throw new Error('حسابك بانتظار موافقة مدير النظام وتفعيل الصلاحيات.');
-    }
-    if (status === 'SUSPENDED' || status === 'DISABLED' || status === 'REJECTED' || status === 'DELETED' || !account.active) {
-      throw new Error('تم تجميد هذا الحساب من قبل الإدارة. يرجى مراجعة مدير النظام.');
-    }
-  };
-
   /**
-   * Primary original login flow: Username / Employee Code + Password or PIN.
-   * Works independently without forcing Google Sign-In first.
+   * Direct username/PIN login is disabled under the unified Google account policy.
    */
   const loginWithUsernamePin = async (userVal: string, pinVal: string) => {
     if (isSubmittingRef.current) return;
@@ -471,7 +649,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   /**
-   * Standard Email + Password login flow (completely independent of Google Sign-In).
+   * Direct email/password login is disabled under the unified Google account policy.
    */
   const loginWithEmail = async (emailVal: string, passVal: string) => {
     if (isSubmittingRef.current) return;
@@ -539,7 +717,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const previousActor = linkedAccountRef.current?.username || 'UNKNOWN';
       const normalizedTarget = cleanId.toLowerCase();
 
-      // Verify target account credentials directly against unified SYNC-V2 Firestore user_accounts (PBKDF2)
       let targetAccount: UserAccount | null = null;
       if (auth.currentUser && !auth.currentUser.isAnonymous) {
         try {
@@ -588,12 +765,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   /**
-   * Optional secondary Google Sign-In flow (never required before Username/Email login).
+   * Official unified Google Sign-In flow (individual admin-approved verified Google account).
    */
-  const loginWithGoogle = async () => {
-    if (isSubmittingRef.current) return;
+  const loginWithGoogle = async (): Promise<'APPROVED' | 'PENDING' | 'BLOCKED' | 'UNVERIFIED' | 'REDIRECT'> => {
+    if (isSubmittingRef.current) return 'PENDING';
     isSubmittingRef.current = true;
     setIsAuthenticating(true);
+    setAuthRedirectError(null);
+    setPendingApprovalNotice(null);
     try {
       assertTrustedAuthDomain();
       googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
@@ -604,56 +783,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const code = String(popupErr?.code || '');
         if (code === 'auth/popup-blocked') {
           await signInWithRedirect(auth, googleAuthProvider);
-          return;
+          return 'REDIRECT';
         }
-        if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-          throw new Error('تم إلغاء نافذة تسجيل الدخول عبر Google. يمكنك الدخول باسم المستخدم أو البريد الإلكتروني.');
-        }
-        if (code === 'auth/unauthorized-domain') {
-          const host = typeof window !== 'undefined' ? window.location.hostname : '';
-          throw new Error(
-            `النطاق الحالي (${host}) غير مضاف في النطاقات المصرح بها في Firebase Auth (Authorized Domains). يمكنك الدخول بالبريد الإلكتروني أو إضافة النطاق من لوحة Firebase.`
-          );
-        }
-        throw popupErr;
+        const translated = translateWebAuthError(popupErr);
+        throw new Error(translated.ar);
       }
 
-      const fbUser = res.user;
-      const email = (fbUser?.email || '').trim().toLowerCase();
-      if (!email) {
-        throw new Error('لم يتم استلام البريد الإلكتروني من حساب Google.');
-      }
-      if (!fbUser.emailVerified) {
-        await fbSignOut(auth).catch(() => {});
-        throw new Error('يجب أن يكون البريد الإلكتروني لحساب Google موثقاً ومعتمداً من إدارة النظام.');
-      }
-
-      await AccountService.ensureOwnClusterMemberRegistration(null, fbUser.uid, email).catch(() => {});
-      const matched = await AccountService.findSignedInUserAccount(fbUser);
-      if (matched) {
-        validateAccountAccessState(matched);
-        if (fbUser?.uid) {
-          await AccountService.ensureOwnClusterMemberRegistration(matched, fbUser.uid, email).catch(() => {});
-        }
-        if (resolveUserRoleType(matched) === 'SUPER_ADMIN') {
-          void AccountService.syncExistingLinkedAccountsMembership();
-        }
-        void ErpDataService.flushPendingAuditLogs();
-        LoginRateLimiter.recordSuccess(email);
-        await ErpDataService.logAudit(matched.username, 'WEB_LOGIN_GOOGLE', `تسجيل دخول اختياري عبر Google (${email})`);
-        persistSession(matched, 'GOOGLE_OPTIONAL');
-        return;
-      }
-
-      await AccountService.submitPendingGoogleRequest(email, fbUser.displayName || email.split('@')[0]);
-      await fbSignOut(auth).catch(() => {});
-      throw new Error(
-        'تم تسجيل طلب ربط حساب Google بنجاح. الحساب حالياً بانتظار موافقة مدير النظام وتحديد الصلاحيات.'
-      );
+      return await completeVerifiedGoogleUser(res.user, 'POPUP');
     } finally {
       isSubmittingRef.current = false;
       setIsAuthenticating(false);
     }
+  };
+
+  /**
+   * Allows a pending employee to re-verify their Google approval status in one click.
+   */
+  const recheckGoogleApproval = async (): Promise<'APPROVED' | 'PENDING' | 'BLOCKED' | 'UNVERIFIED'> => {
+    if (auth.currentUser && !auth.currentUser.isAnonymous) {
+      if (isSubmittingRef.current) return 'PENDING';
+      isSubmittingRef.current = true;
+      setIsAuthenticating(true);
+      try {
+        return await completeVerifiedGoogleUser(auth.currentUser, 'RECHECK');
+      } finally {
+        isSubmittingRef.current = false;
+        setIsAuthenticating(false);
+      }
+    }
+    const res = await loginWithGoogle();
+    return res === 'REDIRECT' ? 'PENDING' : res;
   };
 
   const requestPasswordReset = async (emailVal: string) => {
@@ -684,6 +843,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (prevUser) {
       await ErpDataService.logAudit(prevUser, 'WEB_LOGOUT', `تسجيل خروج من الجهاز ${currentDeviceId}`).catch(() => {});
     }
+    setPendingApprovalNotice(null);
+    setAuthRedirectError(null);
     setDeviceSessions(deactivateDeviceSession(currentDeviceId));
     persistSession(null);
     await fbSignOut(auth).catch(() => {});
@@ -706,7 +867,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       lastLoginAt: data.lastLoginAt ?? linkedAccount.lastLoginAt
     };
     updated.roleType = resolveUserRoleType(updated);
-    persistSession(updated, 'USERNAME_PIN');
+    persistSession(updated, loginMethodRef.current);
     await AccountService.updateOwnProfile(updated, {
       fullName: updated.fullName,
       phoneOrEmail: updated.phoneOrEmail,
@@ -729,12 +890,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         currentDeviceId,
         deviceSessions,
         sessionExpiredNotice,
+        pendingApprovalNotice,
+        authRedirectError,
         clearSessionExpiredNotice,
+        clearPendingApprovalNotice,
+        clearAuthRedirectError,
         canAccessModule,
         canPerformAction,
         loginWithEmail,
         loginWithUsernamePin,
         loginWithGoogle,
+        recheckGoogleApproval,
         switchAccount,
         revokeDeviceSession,
         requestPasswordReset,

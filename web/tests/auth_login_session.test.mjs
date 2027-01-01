@@ -306,14 +306,19 @@ test('Scenarios 9, 14, 15 & Security: No mandatory Google gate, Google is second
     }
   }
 
-  // Scenario 14: Primary Username/Email tabs MUST appear BEFORE optional Google Sign-In button
-  const pageUsernameIdx = loginPage.indexOf('login-tab-username-only');
-  const pageGoogleIdx = loginPage.indexOf('login-google-optional-btn');
-  assert.ok(pageUsernameIdx > 0 && pageGoogleIdx > pageUsernameIdx, 'LoginPage must render Username/Email primary form BEFORE optional Google button');
-
-  const modalUsernameIdx = loginModal.indexOf('handlePinLogin');
-  const modalGoogleIdx = loginModal.indexOf('modal-google-optional-btn');
-  assert.ok(modalUsernameIdx > 0 && modalGoogleIdx > modalUsernameIdx, 'LoginModal must render Username/Email primary form BEFORE optional Google button');
+  // Unified Employee Auth Policy: Primary approved Google Sign-In CTA + honest pending-approval UX (no misleading form that always rejects)
+  assert.ok(
+    loginPage.includes('login-google-primary-btn') && loginPage.includes('login-pending-approval-banner'),
+    'LoginPage must expose primary approved Google Sign-In CTA and structured pending-approval banner'
+  );
+  assert.ok(
+    loginModal.includes('modal-google-primary-btn') && loginModal.includes('modal-pending-approval-banner'),
+    'LoginModal must expose primary approved Google Sign-In CTA and structured pending-approval banner'
+  );
+  assert.ok(
+    loginModal.includes('disabled={isAuthenticating || !domainCheck.canStartFirebaseAuth}'),
+    'LoginModal auth button must enforce domainCheck.canStartFirebaseAuth'
+  );
 
   // Scenario 9: Bounce-back prevention refs & Account Switching UI exist
   assert.ok(authContext.includes('linkedAccountRef'), 'AuthContext must track linkedAccountRef to prevent stale closure bounce-back');

@@ -1,20 +1,21 @@
 import React, { useState } from 'react';
 import {
-  Lock,
-  Mail,
-  KeyRound,
   AlertCircle,
   CheckCircle,
   ShieldCheck,
   ShieldAlert,
   Copy,
-  LogIn,
   Download,
   Smartphone,
-  ExternalLink
+  ExternalLink,
+  Loader2,
+  RefreshCw,
+  Clock,
+  Ban,
+  MailCheck,
+  Info
 } from 'lucide-react';
 import { Modal } from '../ui/Modal';
-import { GlassButton } from '../ui/GlassButton';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { APP_VERSION_CONTRACT } from '../../config/appVersionContract';
@@ -37,25 +38,24 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 }) => {
   const { language } = useLanguage();
   const {
-    loginWithEmail,
-    loginWithUsernamePin,
     loginWithGoogle,
-    requestPasswordReset,
+    recheckGoogleApproval,
     sessionExpiredNotice,
+    pendingApprovalNotice,
+    authRedirectError,
     clearSessionExpiredNotice,
+    clearPendingApprovalNotice,
+    clearAuthRedirectError,
     isAuthenticating
   } = useAuth();
   const { latestRelease } = useLatestRelease();
 
-  const [tab, setTab] = useState<'pin' | 'email' | 'reset'>('pin');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [username, setUsername] = useState('');
-  const [pin, setPin] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [domainCopied, setDomainCopied] = useState(false);
   const domainCheck = evaluateAuthDomain();
+
+  const displayedError = errorMsg || authRedirectError;
 
   const handleCopyHost = async () => {
     try {
@@ -69,110 +69,103 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     }
   };
 
-  const resetForm = () => {
-    setEmail('');
-    setPassword('');
-    setUsername('');
-    setPin('');
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    setTab('pin');
-  };
-
   const handleClose = () => {
-    resetForm();
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    clearAuthRedirectError();
     onClose();
-  };
-
-  const handleEmailLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    if (!domainCheck.canStartFirebaseAuth) {
-      setErrorMsg(language === 'ar' ? domainCheck.reasonAr : domainCheck.reasonEn);
-      return;
-    }
-    try {
-      await loginWithEmail(email, password);
-      setSuccessMsg(language === 'ar' ? 'تم التحقق بنجاح! جاري تحويلك للبوابة...' : 'Authentication successful! Redirecting...');
-      setTimeout(() => {
-        handleClose();
-        if (onLoginSuccess) onLoginSuccess();
-      }, 1200);
-    } catch (err: any) {
-      setErrorMsg(err.message || (language === 'ar' ? 'فشل تسجيل الدخول. تأكد من صحة البيانات.' : 'Login failed. Check your credentials.'));
-    }
-  };
-
-  const handlePinLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    if (!domainCheck.canStartFirebaseAuth) {
-      setErrorMsg(language === 'ar' ? domainCheck.reasonAr : domainCheck.reasonEn);
-      return;
-    }
-    try {
-      await loginWithUsernamePin(username, pin);
-      setSuccessMsg(language === 'ar' ? 'تم تسجيل الدخول باسم المستخدم بنجاح!' : 'Username verified successfully!');
-      setTimeout(() => {
-        handleClose();
-        if (onLoginSuccess) onLoginSuccess();
-      }, 1200);
-    } catch (err: any) {
-      setErrorMsg(err.message || (language === 'ar' ? 'اسم المستخدم أو الرمز السري غير صحيح.' : 'Invalid username or PIN.'));
-    }
   };
 
   const handleGoogleLogin = async () => {
     setErrorMsg(null);
     setSuccessMsg(null);
+    clearAuthRedirectError();
     if (!domainCheck.canStartFirebaseAuth) {
       setErrorMsg(language === 'ar' ? domainCheck.reasonAr : domainCheck.reasonEn);
       return;
     }
     try {
-      await loginWithGoogle();
-      setSuccessMsg(language === 'ar' ? 'تم التحقق بحساب Google بنجاح!' : 'Google authentication verified!');
-      setTimeout(() => {
-        handleClose();
-        if (onLoginSuccess) onLoginSuccess();
-      }, 1200);
+      const outcome = await loginWithGoogle();
+      if (outcome === 'APPROVED') {
+        setSuccessMsg(
+          language === 'ar'
+            ? 'تم التحقق بنجاح! جاري تحويلك للبوابة...'
+            : 'Verified successfully! Redirecting...'
+        );
+        setTimeout(() => {
+          handleClose();
+          if (onLoginSuccess) onLoginSuccess();
+        }, 450);
+      }
     } catch (err: any) {
-      setErrorMsg(err.message || (language === 'ar' ? 'تعذر إتمام الدخول بحساب Google.' : 'Google sign-in error.'));
+      setErrorMsg(
+        err.message ||
+          (language === 'ar'
+            ? 'تعذر إتمام الدخول بحساب Google.'
+            : 'Google sign-in error.')
+      );
     }
   };
 
-  const handleResetPassword = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleRecheckApproval = async () => {
     setErrorMsg(null);
     setSuccessMsg(null);
-    if (!email) {
-      setErrorMsg(language === 'ar' ? 'الرجاء إدخال البريد الإلكتروني' : 'Please provide your email');
+    clearAuthRedirectError();
+    if (!domainCheck.canStartFirebaseAuth) {
+      setErrorMsg(language === 'ar' ? domainCheck.reasonAr : domainCheck.reasonEn);
       return;
     }
     try {
-      await requestPasswordReset(email);
-      setSuccessMsg(language === 'ar' ? 'تم إرسال رابط استعادة كلمة المرور إلى بريدك الإلكتروني.' : 'Password reset link sent to your email.');
-      setTimeout(() => setTab('email'), 3000);
+      const outcome = await recheckGoogleApproval();
+      if (outcome === 'APPROVED') {
+        setSuccessMsg(
+          language === 'ar'
+            ? 'تم اعتماد حسابك! جاري تحويلك للبوابة...'
+            : 'Account approved! Redirecting...'
+        );
+        setTimeout(() => {
+          handleClose();
+          if (onLoginSuccess) onLoginSuccess();
+        }, 450);
+      }
     } catch (err: any) {
-      setErrorMsg(err.message || (language === 'ar' ? 'تعذر إرسال رابط الاستعادة.' : 'Failed to send reset link.'));
+      setErrorMsg(
+        err.message ||
+          (language === 'ar'
+            ? 'تعذر إعادة التحقق من حالة الحساب.'
+            : 'Unable to re-check approval status.')
+      );
     }
   };
+
+  const statusTone =
+    pendingApprovalNotice?.status === 'BLOCKED'
+      ? {
+          wrap: 'bg-red-500/10 border-red-500/35 text-red-600 dark:text-red-300',
+          icon: <Ban className="w-4 h-4 shrink-0 mt-0.5 text-red-500" />,
+          title: language === 'ar' ? 'حساب موقوف أو غير مفعل' : 'Account Suspended'
+        }
+      : pendingApprovalNotice?.status === 'UNVERIFIED'
+      ? {
+          wrap: 'bg-amber-500/12 border-amber-500/40 text-amber-800 dark:text-amber-300',
+          icon: <MailCheck className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />,
+          title: language === 'ar' ? 'مطلوب توثيق البريد' : 'Email Verification Needed'
+        }
+      : {
+          wrap: 'bg-amber-500/12 border-amber-500/40 text-amber-900 dark:text-amber-200',
+          icon: <Clock className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />,
+          title: language === 'ar' ? 'طلبك قيد المراجعة' : 'Pending Approval'
+        };
 
   return (
     <Modal
       isOpen={isOpen}
       onClose={handleClose}
-      title={
-        tab === 'reset'
-          ? (language === 'ar' ? 'استعادة كلمة المرور' : 'Password Recovery')
-          : (language === 'ar' ? 'بوابة دخول موظفي PMP PAINTS' : 'PMP PAINTS Enterprise Portal')
-      }
+      title={language === 'ar' ? 'بوابة دخول موظفي PMP PAINTS' : 'PMP PAINTS Employee Portal'}
       maxWidth="max-w-md"
     >
-      <div className="space-y-6">
-        {/* Pre-Flight Trusted Domain Verification Banner */}
+      <div className="space-y-5">
+        {/* Domain Verification Banner */}
         <div
           className={`p-3 rounded-xl border flex items-start gap-3 ${
             domainCheck.canStartFirebaseAuth
@@ -189,7 +182,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             <span className="font-bold text-theme-primary block">
               {domainCheck.canStartFirebaseAuth
                 ? language === 'ar'
-                  ? `نطاق موثوق: ${domainCheck.hostname}`
+                  ? `نطاق رسمي موثوق: ${domainCheck.hostname}`
                   : `Verified Domain: ${domainCheck.hostname}`
                 : language === 'ar'
                 ? `نطاق غير موثوق (${domainCheck.hostname || 'غير معروف'})`
@@ -199,7 +192,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               {domainCheck.canStartFirebaseAuth
                 ? language === 'ar'
                   ? 'اتصال سحابي مشفر ومرتبط مباشرة بنظام الصلاحيات وحسابات الفروع.'
-                  : 'Directly connected to branch operations and staff accounts.'
+                  : 'Encrypted connection synced directly with branch roles and permissions.'
                 : language === 'ar'
                 ? domainCheck.reasonAr
                 : domainCheck.reasonEn}
@@ -208,7 +201,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         </div>
 
         {sessionExpiredNotice && (
-          <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/35 flex items-start justify-between gap-2 text-xs text-amber-400">
+          <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/35 flex items-start justify-between gap-2 text-xs text-amber-800 dark:text-amber-300">
             <div className="flex items-start gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{sessionExpiredNotice}</span>
@@ -223,47 +216,61 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           </div>
         )}
 
-        {tab !== 'reset' && (
-          /* Primary Tab switch FIRST: Username Only + Corporate Email */
-          <div className="grid grid-cols-2 p-1 rounded-xl bg-theme-surface border border-theme">
+        {pendingApprovalNotice && (
+          <div
+            data-testid="modal-pending-approval-banner"
+            className={`p-3 rounded-xl border space-y-2.5 text-xs leading-relaxed ${statusTone.wrap}`}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2 min-w-0">
+                {statusTone.icon}
+                <div className="space-y-0.5 min-w-0">
+                  <div className="font-extrabold">{statusTone.title}</div>
+                  {pendingApprovalNotice.email && (
+                    <div className="font-mono text-[10px] opacity-90 truncate" dir="ltr">
+                      {pendingApprovalNotice.email}
+                    </div>
+                  )}
+                  <p>
+                    {language === 'ar'
+                      ? pendingApprovalNotice.messageAr
+                      : pendingApprovalNotice.messageEn}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={clearPendingApprovalNotice}
+                className="text-[10px] font-bold underline shrink-0"
+              >
+                {language === 'ar' ? 'إغلاق' : 'Close'}
+              </button>
+            </div>
             <button
               type="button"
-              onClick={() => { setTab('pin'); setErrorMsg(null); }}
-              className={`py-2 text-xs font-bold rounded-lg transition-all ${
-                tab === 'pin'
-                  ? 'bg-pmp-primary text-white shadow-md'
-                  : 'text-theme-secondary hover:text-theme-primary'
-              }`}
+              onClick={handleRecheckApproval}
+              disabled={isAuthenticating || !domainCheck.canStartFirebaseAuth}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs transition-colors disabled:opacity-50 min-h-[42px]"
             >
-              {language === 'ar' ? 'اسم المستخدم فقط' : 'Username Only'}
-            </button>
-            <button
-              type="button"
-              onClick={() => { setTab('email'); setErrorMsg(null); }}
-              className={`py-2 text-xs font-bold rounded-lg transition-all ${
-                tab === 'email'
-                  ? 'bg-pmp-primary text-white shadow-md'
-                  : 'text-theme-secondary hover:text-theme-primary'
-              }`}
-            >
-              {language === 'ar' ? 'البريد الإلكتروني' : 'Enterprise Email'}
+              <RefreshCw className={`w-3.5 h-3.5 ${isAuthenticating ? 'animate-spin' : ''}`} />
+              <span>{language === 'ar' ? 'إعادة التحقق الآن' : 'Check Approval Again'}</span>
             </button>
           </div>
         )}
 
-        {errorMsg && (
-          <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 space-y-2 text-xs text-red-500">
+        {displayedError && (
+          <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 space-y-2 text-xs text-red-600 dark:text-red-400">
             <div className="flex items-start gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
+              <span>{displayedError}</span>
             </div>
-            {errorMsg.includes('Authorized Domains') && (
+            {displayedError.includes('Authorized Domains') && (
               <div className="flex flex-wrap items-center gap-2">
                 <a
                   href={domainCheck.firebaseSettingsUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 text-[11px] font-bold text-red-400 transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 text-[11px] font-bold transition-colors"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                   <span>
@@ -288,189 +295,57 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         )}
 
         {successMsg && (
-          <div className="p-3 rounded-lg bg-green-500/10 border border-green-500/30 flex items-center gap-2 text-xs text-green-500">
+          <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300 font-semibold">
             <CheckCircle className="w-4 h-4 shrink-0" />
             <span>{successMsg}</span>
           </div>
         )}
 
-        {tab === 'pin' && (
-          <form onSubmit={handlePinLogin} className="space-y-4">
-            <div>
-              <label className="block text-xs font-semibold text-theme-primary mb-1">
-                {language === 'ar' ? 'اسم المستخدم فقط (بدون بريد إلكتروني)' : 'Username Only (No Email Required)'}
-              </label>
-              <input
-                type="text"
-                required
-                maxLength={64}
-                autoComplete="username"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder={language === 'ar' ? 'مثال: admin أو ahmed_acc' : 'e.g. admin or ahmed_acc'}
-                className="w-full px-3.5 py-2.5 rounded-lg bg-theme-surface border border-theme text-theme-primary text-sm focus:outline-none focus:border-pmp-primary"
-              />
-            </div>
+        {/* Primary One-Tap Google Sign-In */}
+        <div className="space-y-3">
+          <button
+            type="button"
+            onClick={handleGoogleLogin}
+            disabled={isAuthenticating || !domainCheck.canStartFirebaseAuth}
+            data-testid="modal-google-primary-btn"
+            className="w-full py-3.5 px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white font-extrabold text-sm shadow-lg shadow-red-600/25 transition-all flex items-center justify-center gap-3 disabled:opacity-50 min-h-[52px]"
+          >
+            {isAuthenticating ? (
+              <>
+                <Loader2 className="w-5 h-5 animate-spin shrink-0" />
+                <span>
+                  {language === 'ar' ? 'جاري التحقق من اعتماد حسابك...' : 'Verifying your account...'}
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="w-7 h-7 rounded-lg bg-white flex items-center justify-center shrink-0">
+                  <img
+                    src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg"
+                    alt="Google"
+                    className="w-4 h-4"
+                  />
+                </span>
+                <span>
+                  {language === 'ar'
+                    ? 'تسجيل الدخول بحساب Google المعتمد'
+                    : 'Sign in with Approved Google Account'}
+                </span>
+              </>
+            )}
+          </button>
 
-            <div>
-              <label className="block text-xs font-semibold text-theme-primary mb-1">
-                {language === 'ar' ? 'الرمز السري / كلمة المرور' : 'PIN / Password'}
-              </label>
-              <input
-                type="password"
-                required
-                maxLength={64}
-                autoComplete="current-password"
-                value={pin}
-                onChange={(e) => setPin(e.target.value)}
-                placeholder="••••"
-                className="w-full px-3.5 py-2.5 rounded-lg bg-theme-surface border border-theme text-theme-primary text-sm focus:outline-none focus:border-pmp-primary tracking-widest"
-              />
-            </div>
-
-            <GlassButton
-              type="submit"
-              variant="primary"
-              disabled={isAuthenticating || !domainCheck.canStartFirebaseAuth}
-              className="w-full justify-center shadow-md mt-2"
-              icon={<LogIn className="w-4 h-4" />}
-            >
-              {isAuthenticating
-                ? (language === 'ar' ? 'جاري التحقق...' : 'Authenticating...')
-                : (language === 'ar' ? 'دخول باسم المستخدم' : 'Sign In with Username')}
-            </GlassButton>
-          </form>
-        )}
-
-        {tab === 'email' && (
-          <form onSubmit={handleEmailLogin} className="space-y-4">
-            <div>
-              <label className="block text-xs font-semibold text-theme-primary mb-1">
-                {language === 'ar' ? 'البريد الإلكتروني المعتمد' : 'Corporate Email'}
-              </label>
-              <input
-                type="text"
-                required
-                maxLength={128}
-                autoComplete="username"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="oaw7ab@gmail.com"
-                className="w-full px-3.5 py-2.5 rounded-lg bg-theme-surface border border-theme text-theme-primary text-sm focus:outline-none focus:border-pmp-primary"
-              />
-            </div>
-
-            <div>
-              <div className="flex justify-between items-center mb-1">
-                <label className="text-xs font-semibold text-theme-primary">
-                  {language === 'ar' ? 'كلمة المرور' : 'Password'}
-                </label>
-                <button
-                  type="button"
-                  onClick={() => { setTab('reset'); setErrorMsg(null); }}
-                  className="text-[11px] text-pmp-accent hover:underline focus:outline-none"
-                >
-                  {language === 'ar' ? 'نسيت كلمة المرور؟' : 'Forgot Password?'}
-                </button>
-              </div>
-              <input
-                type="password"
-                required
-                maxLength={128}
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full px-3.5 py-2.5 rounded-lg bg-theme-surface border border-theme text-theme-primary text-sm focus:outline-none focus:border-pmp-primary"
-              />
-            </div>
-
-            <GlassButton
-              type="submit"
-              variant="primary"
-              disabled={isAuthenticating}
-              className="w-full justify-center shadow-md mt-2"
-              icon={<LogIn className="w-4 h-4" />}
-            >
-              {isAuthenticating
-                ? (language === 'ar' ? 'جاري التحقق...' : 'Authenticating...')
-                : (language === 'ar' ? 'تسجيل الدخول' : 'Sign In')}
-            </GlassButton>
-          </form>
-        )}
-
-        {tab === 'reset' && (
-          <form onSubmit={handleResetPassword} className="space-y-4">
-            <p className="text-xs text-theme-secondary leading-relaxed">
+          <div className="p-3 rounded-xl bg-theme-surface border border-theme flex items-start gap-2 text-[11px] text-theme-secondary leading-relaxed">
+            <Info className="w-4 h-4 text-pmp-cyan shrink-0 mt-0.5" />
+            <span>
               {language === 'ar'
-                ? 'أدخل بريدك الإلكتروني المعتمد وسنرسل لك رابطاً مشفراً لإعادة تعيين كلمة المرور فوراً.'
-                : 'Enter your registered enterprise email and a secure reset link will be sent.'}
-            </p>
-
-            <div>
-              <label className="block text-xs font-semibold text-theme-primary mb-1">
-                {language === 'ar' ? 'البريد الإلكتروني المسجل' : 'Registered Email'}
-              </label>
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="name@pmppaints.com"
-                className="w-full px-3.5 py-2.5 rounded-lg bg-theme-surface border border-theme text-theme-primary text-sm focus:outline-none focus:border-pmp-primary"
-              />
-            </div>
-
-            <div className="flex gap-2">
-              <GlassButton
-                type="button"
-                variant="secondary"
-                onClick={() => setTab('email')}
-                className="flex-1 justify-center"
-              >
-                {language === 'ar' ? 'رجوع' : 'Back'}
-              </GlassButton>
-
-              <GlassButton
-                type="submit"
-                variant="primary"
-                disabled={isAuthenticating}
-                className="flex-1 justify-center"
-              >
-                {language === 'ar' ? 'إرسال الرابط' : 'Send Link'}
-              </GlassButton>
-            </div>
-          </form>
-        )}
-
-        {/* Optional Secondary Google Sign-In (Bottom Alternative Only) */}
-        {tab !== 'reset' && (
-          <div className="space-y-2.5 pt-1">
-            <div className="relative flex items-center justify-center">
-              <div className="w-full border-t border-theme" />
-              <span className="px-3 bg-theme-surface text-[11px] text-theme-muted font-medium whitespace-nowrap">
-                {language === 'ar' ? 'أو خيار بديل اختياري' : 'Or optional alternative'}
-              </span>
-              <div className="w-full border-t border-theme" />
-            </div>
-            <button
-              type="button"
-              onClick={handleGoogleLogin}
-              disabled={isAuthenticating || !domainCheck.canStartFirebaseAuth}
-              data-testid="modal-google-optional-btn"
-              className="w-full py-2.5 rounded-xl bg-theme-base hover:bg-theme-surface text-theme-primary border border-theme font-bold text-xs transition-all flex items-center justify-center gap-2 disabled:opacity-50 min-h-[44px]"
-            >
-              <img
-                src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg"
-                alt="Google"
-                className="w-4 h-4"
-              />
-              <span>{language === 'ar' ? 'الدخول الاختياري عبر Google' : 'Optional: Sign in with Google'}</span>
-            </button>
+                ? 'تم توحيد تسجيل الدخول عبر حساب Google الفردي لكل موظف لحماية الحسابات ومنع مشاركة كلمات المرور.'
+                : 'Sign-in uses each employee’s individual verified Google account for stronger security.'}
+            </span>
           </div>
-        )}
+        </div>
 
-        {/* Official Android App Download CTA */}
+        {/* Official App Download CTAs */}
         <div className="pt-3 border-t border-theme space-y-2.5">
           <a
             href={latestRelease?.downloadUrl || APP_VERSION_CONTRACT.GITHUB_LATEST_APK_URL}

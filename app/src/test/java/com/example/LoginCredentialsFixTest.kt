@@ -100,4 +100,47 @@ class LoginCredentialsFixTest {
             pullSlice.contains("doc.reference.delete()")
         )
     }
+
+    @Test
+    fun cloudAccountLookupMatchesAuthEmailUsesSafeStringAndPropagatesTransientErrors() {
+        val candidates = listOf(
+            java.io.File("app/src/main/java/com/example/data/remote/CloudErpSyncRepository.kt"),
+            java.io.File("../app/src/main/java/com/example/data/remote/CloudErpSyncRepository.kt")
+        )
+        val cloudFile = candidates.firstOrNull { it.exists() }
+            ?: error("Could not locate CloudErpSyncRepository.kt")
+        val cloudSrc = cloudFile.readText(Charsets.UTF_8)
+        val findStart = cloudSrc.indexOf("suspend fun findAndAuthenticateUserInCloud(")
+        assertTrue(findStart >= 0)
+        val findSlice = cloudSrc.substring(findStart, minOf(cloudSrc.length, findStart + 10000))
+
+        assertTrue("Must match authEmail in docMatchesIdentity", findSlice.contains("doc.safeString(\"authEmail\")"))
+        assertTrue("Must match doc.id in docMatchesIdentity", findSlice.contains("identitiesMatch(cleanIdentity, doc.id)"))
+        assertTrue("Must use safeString for pinOrPassword", findSlice.contains("safeString(\"pinOrPassword\")"))
+        assertTrue("Must validate authorized directory/member lookup", findSlice.contains("authorizedDirectDocMatches("))
+        assertTrue("Must capture transient Firestore errors across lookups", findSlice.contains("captureTransientError(err)"))
+
+        val vmCandidates = listOf(
+            java.io.File("app/src/main/java/com/example/ui/viewmodel/PmpViewModel.kt"),
+            java.io.File("../app/src/main/java/com/example/ui/viewmodel/PmpViewModel.kt")
+        )
+        val vmSrc = vmCandidates.firstOrNull { it.exists() }?.readText(Charsets.UTF_8)
+            ?: error("Could not locate PmpViewModel.kt")
+        val checkStart = vmSrc.indexOf("fun checkPendingAccountApprovalAndLogin(")
+        assertTrue(checkStart >= 0)
+        val checkSlice = vmSrc.substring(checkStart, minOf(vmSrc.length, checkStart + 2600))
+        assertTrue("checkPendingAccountApprovalAndLogin must pass clusterCode", checkSlice.contains("clusterCode = serverClusterCode.value"))
+
+        val rulesCandidates = listOf(
+            java.io.File("firestore.rules"),
+            java.io.File("../firestore.rules")
+        )
+        val rulesSrc = rulesCandidates.firstOrNull { it.exists() }?.readText(Charsets.UTF_8)
+            ?: error("Could not locate firestore.rules")
+        assertTrue("isValidUserAccountDoc must allow authEmail", rulesSrc.contains("optStr(d, 'authEmail', 160)"))
+        assertTrue(
+            "canGetUserAccount must allow verified email match against authEmail",
+            rulesSrc.contains("hasVerifiedEmail() && ('authEmail' in resource.data)")
+        )
+    }
 }

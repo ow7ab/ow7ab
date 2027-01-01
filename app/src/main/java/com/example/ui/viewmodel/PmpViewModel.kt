@@ -4471,7 +4471,8 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
         emailOrUsername: String,
         passwordOrPin: String,
         onSuccess: (UserAccountEntity) -> Unit,
-        onError: (String) -> Unit
+        onError: (String) -> Unit,
+        onCloudSessionRequired: ((String) -> Unit)? = null
     ) {
         viewModelScope.launch {
             try {
@@ -4610,9 +4611,10 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                 var cloudUser: UserAccountEntity? = null
                 var cloudError: String? = null
                 var cloudAuthRequiredError: String? = null
+                var cloudAuthNeedsGoogleSession = false
                 var cloudNetworkOrTimeoutError: String? = null
                 try {
-                    val timedResult = kotlinx.coroutines.withTimeoutOrNull(8000L) {
+                    val timedResult = kotlinx.coroutines.withTimeoutOrNull(12000L) {
                         val lookupDeviceId = com.example.util.BiometricPreferenceManager.getDeviceIdentifier(app)
                         val cloudAuthRes = cloudErpSyncRepo.findAndAuthenticateUserInCloud(
                             identity = cleanIdentity,
@@ -4629,6 +4631,7 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                             when (err) {
                                 is com.example.data.remote.CloudAuthRequiredException -> {
                                     cloudAuthRequiredError = err.message
+                                    cloudAuthNeedsGoogleSession = !err.requiresAccountSwitch
                                 }
                                 is java.io.IOException -> {
                                     cloudNetworkOrTimeoutError = err.message
@@ -4642,6 +4645,7 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 } catch (e: com.example.data.remote.CloudAuthRequiredException) {
                     cloudAuthRequiredError = e.message
+                    cloudAuthNeedsGoogleSession = !e.requiresAccountSwitch
                     cloudError = e.message
                 } catch (e: Exception) {
                     Log.w("PmpViewModel", "Cloud lookup timeout/error: ${e.message}")
@@ -4678,8 +4682,12 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                     val matchedAccount = repository.findUserByIdentity(cleanIdentity)
                     if (matchedAccount == null && !cloudAuthRequiredError.isNullOrBlank()) {
                         val directErrMsg = cloudAuthRequiredError!!
-                        postMessage(directErrMsg, isError = true)
-                        onError(directErrMsg)
+                        if (cloudAuthNeedsGoogleSession && onCloudSessionRequired != null) {
+                            onCloudSessionRequired(directErrMsg)
+                        } else {
+                            postMessage(directErrMsg, isError = true)
+                            onError(directErrMsg)
+                        }
                         return@launch
                     }
                     if (matchedAccount == null && !cloudNetworkOrTimeoutError.isNullOrBlank()) {
@@ -5102,11 +5110,20 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             var targetMatched = matched
+            var cloudFailureMsg: String? = null
             if (targetMatched == null) {
-                val cloudRes = cloudErpSyncRepo.findAndAuthenticateUserInCloud(userCodeOrUsername, passwordOrPin, repository.getDao())
+                val devId = com.example.util.BiometricPreferenceManager.getDeviceIdentifier(getApplication())
+                val cloudRes = cloudErpSyncRepo.findAndAuthenticateUserInCloud(
+                    identity = userCodeOrUsername,
+                    passwordOrPin = passwordOrPin,
+                    dao = repository.getDao(),
+                    clusterCode = serverClusterCode.value,
+                    deviceId = devId
+                )
                 cloudRes.onSuccess { cloudUser ->
                     targetMatched = cloudUser
-                }.onFailure {
+                }.onFailure { err ->
+                    cloudFailureMsg = err.message
                     // Try to re-fetch from dao in case it was partially synced
                     targetMatched = repository.getDao().getUserAccountsDirect().firstOrNull {
                         it.userCode.equals(cleanIdentity, ignoreCase = true) ||
@@ -5117,7 +5134,10 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (targetMatched == null) {
-                onError("لم يتم العثور على الحساب ($userCodeOrUsername) على السيرفر أو محلياً. تأكد من إدخال اسم المستخدم أو كود الحساب الصحيح.")
+                onError(
+                    cloudFailureMsg?.takeIf { it.isNotBlank() }
+                        ?: "لم يتم العثور على الحساب ($userCodeOrUsername) على السيرفر أو محلياً. تأكد من إدخال اسم المستخدم أو كود الحساب الصحيح."
+                )
                 return@launch
             }
 
@@ -5179,8 +5199,9 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
             val deviceId = com.example.util.BiometricPreferenceManager.getDeviceIdentifier(app)
             // 1. Strict server-side whitelist check FIRST (claims cluster_members/{uid} for pre-provisioned verified email_directory users before reading user_accounts)
             var cloudCheck: com.example.data.remote.CloudGoogleWhitelistResult? = null
+            var cloudTimedOut = false
             try {
-                cloudCheck = withTimeoutOrNull(5500L) {
+                cloudCheck = withTimeoutOrNull(12000L) {
                     cloudErpSyncRepo.verifyWhitelistedGoogleUserInCloud(
                         clusterCode = serverClusterCode.value,
                         dao = repository.getDao(),
@@ -5190,6 +5211,11 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                         deviceId = deviceId
                     )
                 }
+                if (cloudCheck == null) {
+                    cloudTimedOut = true
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w("PmpViewModel", "Cloud whitelist check note: ${e.message}")
             }
@@ -5210,14 +5236,45 @@ class PmpViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val rejectionMsg = cloudCheck.refusalReason?.ifBlank { PmpRepository.UNAUTHORIZED_GOOGLE_MESSAGE }
                     ?: PmpRepository.UNAUTHORIZED_GOOGLE_MESSAGE
-                postMessage(rejectionMsg, isError = true)
-                onRejected(rejectionMsg)
+                val isPendingStatus = rejectionMsg.contains("بانتظار موافقة")
+                postMessage(rejectionMsg, isError = !isPendingStatus)
+                if (isPendingStatus) {
+                    onPendingApproval(rejectionMsg)
+                } else {
+                    onRejected(rejectionMsg)
+                }
                 return@launch
             }
 
             val serverVerifiedCode = if (cloudCheck?.isWhitelistedAndActive == true) {
                 cloudCheck.account?.userCode
             } else null
+
+            // On a brand-new device with no local match and a cloud timeout, report the network issue honestly
+            if (cloudTimedOut && serverVerifiedCode == null) {
+                val localHit = runCatching {
+                    repository.getDao().getUserAccountsDirect().any {
+                        cleanEmail.isNotBlank() && it.phoneOrEmail.trim().equals(cleanEmail, ignoreCase = true)
+                    }
+                }.getOrDefault(false)
+                if (!localHit) {
+                    activeSessionOverride.value = null
+                    activeSessionUserId.value = null
+                    isSessionAuthenticated.value = false
+                    withContext(NonCancellable) {
+                        com.example.util.UserSessionManager.suppressDestructiveResetOnSwitch = true
+                        try {
+                            runCatching { Firebase.auth.signOut() }
+                        } finally {
+                            com.example.util.UserSessionManager.suppressDestructiveResetOnSwitch = false
+                        }
+                    }
+                    val netMsg = "انتهت مهلة التحقق من حساب Google على السيرفر. يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى."
+                    postMessage(netMsg, isError = true)
+                    onRejected(netMsg)
+                    return@launch
+                }
+            }
 
             // 2. Bind strictly read-only to an already-registered & active ERP account (never auto-creates or promotes)
             when (val res = repository.bindFirebaseUserSession(

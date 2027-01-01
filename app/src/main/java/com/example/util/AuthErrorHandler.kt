@@ -71,20 +71,41 @@ object AuthErrorHandler {
             is FirebaseAuthMultiFactorException -> {
                 "يتطلب هذا الحساب تأكيد الهوية بخطوتين (MFA)."
             }
+            is com.google.firebase.FirebaseTooManyRequestsException -> {
+                "تم تجاوز الحد المسموح من المحاولات مؤقتاً لأسباب أمنية. يرجى الانتظار بضع دقائق ثم المحاولة مرة أخرى."
+            }
             is FirebaseFirestoreException -> {
                 when (throwable.code) {
                     FirebaseFirestoreException.Code.PERMISSION_DENIED ->
-                        "تم رفض الوصول: لا تملك الصلاحيات الكافية لتنفيذ هذا الإجراء."
+                        "تم رفض الوصول: تأكد من اعتماد بريد Google الخاص بك لدى مدير النظام وتفعيل الصلاحيات."
                     FirebaseFirestoreException.Code.UNAVAILABLE ->
-                        "خادم المزامنة السحابية غير متاح مؤقتاً، جاري المتابعة في الوضع المحلي."
-                    else -> "تعذر مزامنة بيانات الحساب مع السيرفر: ${throwable.localizedMessage ?: ""}"
+                        "خادم المزامنة السحابية غير متاح مؤقتاً. يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى."
+                    FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ->
+                        "انتهت مهلة الاتصال بخادم البيانات السحابي. يرجى المحاولة مجدداً عند تحسن الشبكة."
+                    else -> "تعذر مزامنة بيانات الحساب مع السيرفر مؤقتاً. يرجى المحاولة مرة أخرى."
                 }
+            }
+            is androidx.credentials.exceptions.NoCredentialException -> {
+                "لا يوجد حساب Google مسجل على هذا الجهاز حالياً. يرجى إضافة حسابك المعتمد في إعدادات الهاتف ثم المحاولة."
             }
             is androidx.credentials.exceptions.GetCredentialCancellationException -> {
                 "تم إلغاء عملية تسجيل الدخول عبر Google من قبل المستخدم."
             }
+            is androidx.credentials.exceptions.GetCredentialUnsupportedException -> {
+                "خدمات Google غير مدعومة أو غير محدثة على هذا الجهاز. يرجى تحديث خدمات Google Play."
+            }
+            is androidx.credentials.exceptions.GetCredentialProviderConfigurationException -> {
+                "إعدادات تسجيل الدخول عبر Google غير مكتملة على هذا الجهاز. يرجى تحديث خدمات Google Play والمحاولة مجدداً."
+            }
             is androidx.credentials.exceptions.GetCredentialException -> {
-                "تعذر استرداد بيانات الاعتماد من Google: ${throwable.localizedMessage ?: "حاول ثانية"}"
+                val raw = throwable.message.orEmpty()
+                when {
+                    raw.contains("28444") || raw.contains("DEVELOPER_ERROR", ignoreCase = true) || raw.contains("10:") ->
+                        "تعذر التحقق من توقيع التطبيق لدى Google (خطأ إعدادات SHA-1). يرجى التأكد من تثبيت النسخة الرسمية المعتمدة."
+                    raw.contains("network", ignoreCase = true) || raw.contains("timeout", ignoreCase = true) ->
+                        "تعذر الاتصال بخدمات Google. يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى."
+                    else -> "تعذر إتمام تسجيل الدخول عبر Google حالياً. يرجى المحاولة مرة أخرى."
+                }
             }
             else -> {
                 val msg = throwable.localizedMessage ?: throwable.message ?: ""
@@ -95,11 +116,15 @@ object AuthErrorHandler {
                         msg.contains("API_KEY_ANDROID_APP_BLOCKED", ignoreCase = true) ||
                         msg.contains("API_KEY_SERVICE_BLOCKED", ignoreCase = true) ->
                         "مفتاح ربط Firebase API غير مقبول أو مقيد على السحابة. يمكنك مواصلة العمل وتسجيل الدخول محلياً بشكل طبيعي، ولإعادة الربط السحابي يرجى التحقق من مفتاح API في Google Cloud Console وتحديث google-services.json."
-                    msg.contains("network", ignoreCase = true) || msg.contains("timeout", ignoreCase = true) ->
-                        "انقطع الاتصال بالإنترنت أثناء معالجة المصادقة. يرجى التحقق من الشبكة."
+                    msg.contains("DEVELOPER_ERROR", ignoreCase = true) || msg.contains("28444") ->
+                        "تعذر التحقق من توقيع التطبيق لدى Google. يرجى تثبيت النسخة الرسمية المعتمدة من المنظومة."
+                    msg.contains("TOO_MANY_REQUESTS", ignoreCase = true) || msg.contains("too many requests", ignoreCase = true) ->
+                        "تم إيقاف المحاولات مؤقتاً بسبب كثرة الطلبات. يرجى الانتظار دقائق معدودة وإعادة المحاولة."
+                    msg.contains("network", ignoreCase = true) || msg.contains("timeout", ignoreCase = true) || msg.contains("Unable to resolve host", ignoreCase = true) ->
+                        "انقطع الاتصال بالإنترنت أثناء معالجة المصادقة. يرجى التحقق من الشبكة والمحاولة مجدداً."
                     msg.contains("canceled", ignoreCase = true) || msg.contains("cancelled", ignoreCase = true) ->
                         "تم إلغاء عملية المصادقة."
-                    msg.isNotBlank() && !msg.startsWith("java.") -> msg
+                    msg.isNotBlank() && !msg.startsWith("java.") && !msg.startsWith("com.google.") -> msg
                     else -> "حدث خطأ أثناء معالجة الجلسة. يرجى المحاولة مرة أخرى."
                 }
             }

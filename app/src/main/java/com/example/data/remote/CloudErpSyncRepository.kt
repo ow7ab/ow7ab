@@ -1880,8 +1880,10 @@ class CloudErpSyncRepository(
                 serverResponded = true
                 matchedUserDoc = accListRes.getOrNull()?.documents?.firstOrNull { d ->
                     val em = d.safeString("phoneOrEmail")?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                    val authEm = d.safeString("authEmail")?.trim()?.lowercase(Locale.ROOT).orEmpty()
                     val code = d.safeString("userCode") ?: d.id
                     em == cleanEmail ||
+                        authEm == cleanEmail ||
                         ((em.isBlank() || em == "admin@pmp-paints.com") &&
                             (code == "USR-HQ-001" || code == "USR-ADMIN" || code == "USR-PMP-001"))
                 }
@@ -1896,10 +1898,11 @@ class CloudErpSyncRepository(
         if (matchedUserDoc != null && matchedUserDoc!!.exists()) {
             val doc = matchedUserDoc!!
             val docEmail = doc.safeString("phoneOrEmail")?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            val docAuthEmail = doc.safeString("authEmail")?.trim()?.lowercase(Locale.ROOT).orEmpty()
             val docCode = doc.safeString("userCode")?.ifBlank { doc.id } ?: doc.id
             val docUname = doc.safeString("username").orEmpty()
             val isDeleted = doc.getBoolean("deleted") == true ||
-                DeletedAccountsRegistry.isDeleted(docCode, docUname, docEmail.ifBlank { cleanEmail })
+                DeletedAccountsRegistry.isDeleted(docCode, docUname, docEmail.ifBlank { docAuthEmail.ifBlank { cleanEmail } })
             val isActive = doc.safeBoolean("active") != false
             val syncStatus = doc.safeString("syncStatus").orEmpty()
             val authorizedByDirectoryOrMember = (dirActive || memberActive) &&
@@ -1911,6 +1914,7 @@ class CloudErpSyncRepository(
                 docEmail.endsWith("@pmppaints.com")
             val emailMatches = docEmail.isBlank() ||
                 docEmail == cleanEmail ||
+                (docAuthEmail.isNotBlank() && docAuthEmail == cleanEmail) ||
                 isVerifiedBootstrap ||
                 (authorizedByDirectoryOrMember && docIsCorporateOrPhone)
 
@@ -2088,7 +2092,8 @@ class CloudErpSyncRepository(
             val userCode = doc.safeString("userCode")?.ifBlank { doc.id } ?: doc.id
             val uname = doc.safeString("username")?.ifBlank { cleanEmail.substringBefore("@") } ?: userCode.lowercase()
             val docEmail = doc.safeString("phoneOrEmail")?.trim().orEmpty()
-            val email = docEmail.ifBlank { cleanEmail }
+            val docAuthEmail = doc.safeString("authEmail")?.trim().orEmpty()
+            val email = docEmail.ifBlank { docAuthEmail }.ifBlank { cleanEmail }
             val isActive = doc.safeBoolean("active") != false
             val syncStatus = doc.safeString("syncStatus")?.ifBlank { "APPROVED_BY_MANAGER" } ?: "APPROVED_BY_MANAGER"
             val docLinkedUid = doc.safeString("linkedUid")?.trim().orEmpty()
@@ -2108,6 +2113,7 @@ class CloudErpSyncRepository(
             if (cleanEmail.isNotBlank() &&
                 docEmail.contains("@") &&
                 !docEmail.equals(cleanEmail, ignoreCase = true) &&
+                !docAuthEmail.equals(cleanEmail, ignoreCase = true) &&
                 !(authorizedByDirOrMember && docIsCorporateAlias)
             ) {
                 return@withContext null
@@ -2234,34 +2240,80 @@ class CloudErpSyncRepository(
 
             fun docMatchesIdentity(doc: com.google.firebase.firestore.DocumentSnapshot): Boolean {
                 if (doc.getBoolean("deleted") == true) return false
-                val uname = doc.getString("username").orEmpty()
-                val email = doc.getString("phoneOrEmail").orEmpty()
-                val code = doc.getString("userCode") ?: doc.id
-                if (DeletedAccountsRegistry.isDeleted(code, uname, email)) return false
+                val uname = doc.safeString("username").orEmpty()
+                val email = doc.safeString("phoneOrEmail").orEmpty()
+                val authEmail = doc.safeString("authEmail").orEmpty()
+                val code = doc.safeString("userCode")?.takeIf { it.isNotBlank() } ?: doc.id
+                if (DeletedAccountsRegistry.isDeleted(code, uname, email) ||
+                    (authEmail.isNotBlank() && DeletedAccountsRegistry.isDeleted(code, uname, authEmail))
+                ) return false
                 return com.example.util.PasswordSecurityUtil.identitiesMatch(cleanIdentity, uname) ||
                     com.example.util.PasswordSecurityUtil.identitiesMatch(cleanIdentity, email) ||
+                    com.example.util.PasswordSecurityUtil.identitiesMatch(cleanIdentity, authEmail) ||
                     com.example.util.PasswordSecurityUtil.identitiesMatch(cleanIdentity, code) ||
+                    com.example.util.PasswordSecurityUtil.identitiesMatch(cleanIdentity, doc.id) ||
                     (!cleanIdentity.contains("@") && email.contains("@") &&
-                        com.example.util.PasswordSecurityUtil.normalizeLoginIdentity(email).substringBefore("@") == cleanIdentity)
+                        com.example.util.PasswordSecurityUtil.normalizeLoginIdentity(email).substringBefore("@") == cleanIdentity) ||
+                    (!cleanIdentity.contains("@") && authEmail.contains("@") &&
+                        com.example.util.PasswordSecurityUtil.normalizeLoginIdentity(authEmail).substringBefore("@") == cleanIdentity)
+            }
+
+            fun authorizedDirectDocMatches(
+                doc: com.google.firebase.firestore.DocumentSnapshot,
+                authoritativeEmail: String = "",
+                authoritativeUsername: String = ""
+            ): Boolean {
+                if (runCatching { doc.getBoolean("deleted") == true }.getOrDefault(false)) return false
+                if (runCatching { docMatchesIdentity(doc) }.getOrDefault(false)) return true
+                val code = doc.safeString("userCode")?.takeIf { it.isNotBlank() } ?: doc.id
+                val uname = doc.safeString("username").orEmpty()
+                val email = doc.safeString("phoneOrEmail").orEmpty()
+                if (DeletedAccountsRegistry.isDeleted(code, uname, email)) return false
+                if (authoritativeEmail.isNotBlank() &&
+                    com.example.util.PasswordSecurityUtil.identitiesMatch(cleanIdentity, authoritativeEmail)
+                ) return true
+                if (authoritativeUsername.isNotBlank() &&
+                    com.example.util.PasswordSecurityUtil.identitiesMatch(cleanIdentity, authoritativeUsername)
+                ) return true
+                return false
             }
 
             var transientServerError: Throwable? = null
-
-            // Ensure cluster membership is registered/recovered BEFORE querying user_accounts
-            val memberAccess = runCatching {
-                ensureOwnClusterMemberRegistration(cleanCluster, null, fbUser.uid, fbUser.email, deviceId = deviceId)
-            }.onFailure { err ->
+            fun captureTransientError(err: Throwable?) {
                 if (err is FirebaseFirestoreException &&
                     (err.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
                         err.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED)
                 ) {
                     transientServerError = err
                 }
+            }
+
+            val cRef = clusterRef(cleanCluster)
+
+            // Ensure cluster membership is registered/recovered BEFORE querying user_accounts
+            var memberAccess = runCatching {
+                ensureOwnClusterMemberRegistration(cleanCluster, null, fbUser.uid, fbUser.email, deviceId = deviceId)
+            }.onFailure { err ->
+                captureTransientError(err)
             }.getOrDefault(ClusterMemberAccess())
+            var cachedMemberSnap: com.google.firebase.firestore.DocumentSnapshot? = null
+            if (!memberAccess.isAuthorized) {
+                cachedMemberSnap = runCatching {
+                    cRef.collection("cluster_members").document(safeId(fbUser.uid, fbUser.uid)).get(Source.SERVER).await()
+                }.getOrElse { err ->
+                    captureTransientError(err)
+                    runCatching {
+                        cRef.collection("cluster_members").document(safeId(fbUser.uid, fbUser.uid)).get().await()
+                    }.getOrNull()
+                }
+                val readOnlyAccess = parseClusterMemberAccess(cachedMemberSnap)
+                if (readOnlyAccess.isAuthorized) {
+                    memberAccess = readOnlyAccess
+                }
+            }
             val isPrivilegedReader = memberAccess.isAuthorized &&
                 (memberAccess.roleKey == "ADMIN" || memberAccess.roleKey == "MANAGER")
 
-            val cRef = clusterRef(cleanCluster)
             var matchedDoc: com.google.firebase.firestore.DocumentSnapshot? = null
 
             // 1. Privileged Admin/Manager lookup across cluster user_accounts (server-first for fresh devices)
@@ -2270,26 +2322,18 @@ class CloudErpSyncRepository(
                     val snap = runCatching {
                         cRef.collection("user_accounts").get(Source.SERVER).await()
                     }.getOrElse { err ->
-                        if (err is FirebaseFirestoreException &&
-                            (err.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
-                                err.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED)
-                        ) {
-                            transientServerError = err
-                        }
+                        captureTransientError(err)
                         cRef.collection("user_accounts").get().await()
                     }
-                    val matchingDocs = snap.documents.filter { docMatchesIdentity(it) }
+                    val matchingDocs = snap.documents.filter { d ->
+                        runCatching { docMatchesIdentity(d) }.getOrDefault(false)
+                    }
                     matchedDoc = matchingDocs.firstOrNull { d ->
-                        val stored = d.getString("pinOrPassword")?.trim().orEmpty()
+                        val stored = d.safeString("pinOrPassword")?.trim().orEmpty()
                         stored.isNotBlank() && com.example.util.PasswordSecurityUtil.verifyPassword(cleanSecret, stored)
                     } ?: matchingDocs.firstOrNull()
                 }.onFailure { err ->
-                    if (err is FirebaseFirestoreException &&
-                        (err.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
-                            err.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED)
-                    ) {
-                        transientServerError = err
-                    }
+                    captureTransientError(err)
                 }
             }
 
@@ -2304,17 +2348,23 @@ class CloudErpSyncRepository(
                     val emailKey = buildEmailDirectoryKey(em)
                     val dirSnap = runCatching {
                         cRef.collection("email_directory").document(emailKey).get(Source.SERVER).await()
-                    }.getOrElse {
+                    }.getOrElse { err ->
+                        captureTransientError(err)
                         runCatching { cRef.collection("email_directory").document(emailKey).get().await() }.getOrNull()
                     }
-                    val dirCode = dirSnap?.getString("userCode")?.trim().orEmpty()
+                    val dirCode = dirSnap?.safeString("userCode")?.trim().orEmpty()
+                    val dirEmail = dirSnap?.safeString("email")?.trim().orEmpty().ifBlank { em }
+                    val dirUsername = dirSnap?.safeString("username")?.trim().orEmpty()
                     if (dirCode.isNotBlank()) {
                         val directSnap = runCatching {
                             cRef.collection("user_accounts").document(safeId(dirCode, dirCode)).get(Source.SERVER).await()
-                        }.getOrElse {
+                        }.getOrElse { err ->
+                            captureTransientError(err)
                             runCatching { cRef.collection("user_accounts").document(safeId(dirCode, dirCode)).get().await() }.getOrNull()
                         }
-                        if (directSnap != null && directSnap.exists() && docMatchesIdentity(directSnap)) {
+                        if (directSnap != null && directSnap.exists() &&
+                            authorizedDirectDocMatches(directSnap, authoritativeEmail = dirEmail, authoritativeUsername = dirUsername)
+                        ) {
                             matchedDoc = directSnap
                             break
                         }
@@ -2324,18 +2374,27 @@ class CloudErpSyncRepository(
 
             // 3. Direct lookup via cluster_members/{uid}.userCode -> user_accounts/{userCode}
             if (matchedDoc == null) {
+                val memberSnap = cachedMemberSnap ?: runCatching {
+                    cRef.collection("cluster_members").document(safeId(fbUser.uid, fbUser.uid)).get(Source.SERVER).await()
+                }.getOrElse { err ->
+                    captureTransientError(err)
+                    runCatching { cRef.collection("cluster_members").document(safeId(fbUser.uid, fbUser.uid)).get().await() }.getOrNull()
+                }
                 val memberCode = memberAccess.userCode.trim().takeIf { it.isNotBlank() }
-                    ?: runCatching {
-                        cRef.collection("cluster_members").document(safeId(fbUser.uid, fbUser.uid)).get().await()
-                            .getString("userCode")?.trim().orEmpty()
-                    }.getOrDefault("")
+                    ?: memberSnap?.safeString("userCode")?.trim().orEmpty()
+                val memberEmail = memberSnap?.safeString("email")?.trim().orEmpty()
+                    .ifBlank { fbUser.email?.trim().orEmpty() }
+                val memberUsername = memberSnap?.safeString("username")?.trim().orEmpty()
                 if (memberCode.isNotBlank()) {
                     val directSnap = runCatching {
                         cRef.collection("user_accounts").document(safeId(memberCode, memberCode)).get(Source.SERVER).await()
-                    }.getOrElse {
+                    }.getOrElse { err ->
+                        captureTransientError(err)
                         runCatching { cRef.collection("user_accounts").document(safeId(memberCode, memberCode)).get().await() }.getOrNull()
                     }
-                    if (directSnap != null && directSnap.exists() && docMatchesIdentity(directSnap)) {
+                    if (directSnap != null && directSnap.exists() &&
+                        authorizedDirectDocMatches(directSnap, authoritativeEmail = memberEmail, authoritativeUsername = memberUsername)
+                    ) {
                         matchedDoc = directSnap
                     }
                 }
@@ -2348,7 +2407,11 @@ class CloudErpSyncRepository(
                         .whereEqualTo("linkedUid", fbUser.uid).get().await()
                     val ownedSnap = firestore.collection("linked_accounts")
                         .whereEqualTo("ownerId", fbUser.uid).get().await()
-                    matchedDoc = (assignedSnap.documents + ownedSnap.documents).firstOrNull { docMatchesIdentity(it) }
+                    matchedDoc = (assignedSnap.documents + ownedSnap.documents).firstOrNull { d ->
+                        runCatching { docMatchesIdentity(d) }.getOrDefault(false)
+                    }
+                }.onFailure { err ->
+                    captureTransientError(err)
                 }
             }
 
@@ -2367,9 +2430,9 @@ class CloudErpSyncRepository(
             }
 
             val doc = matchedDoc!!
-            val storedPin = doc.getString("pinOrPassword")?.trim().orEmpty()
-            val active = doc.getBoolean("active") ?: true
-            val syncStatus = doc.getString("syncStatus") ?: "CLOUD_SYNCED"
+            val storedPin = doc.safeString("pinOrPassword")?.trim().orEmpty()
+            val active = doc.safeBoolean("active") ?: true
+            val syncStatus = doc.safeString("syncStatus")?.ifBlank { "CLOUD_SYNCED" } ?: "CLOUD_SYNCED"
 
             if (!active) {
                 throw Exception("هذا الحساب موقوف أو غير مفعل على السيرفر، يرجى مراجعة مدير النظام.")
@@ -2390,9 +2453,10 @@ class CloudErpSyncRepository(
                 storedPin
             }
 
-            val userCode = doc.getString("userCode") ?: doc.id
-            val uname = doc.getString("username") ?: cleanIdentity
-            val email = doc.getString("phoneOrEmail") ?: ""
+            val userCode = doc.safeString("userCode")?.takeIf { it.isNotBlank() } ?: doc.id
+            val uname = doc.safeString("username")?.takeIf { it.isNotBlank() } ?: cleanIdentity
+            val email = doc.safeString("phoneOrEmail")?.takeIf { it.isNotBlank() }
+                ?: doc.safeString("authEmail").orEmpty()
 
             // Check if user already exists in Room
             val localUsers = dao.getUserAccountsDirect()

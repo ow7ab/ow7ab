@@ -69,6 +69,7 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
 import com.example.data.local.UserAccountEntity
+import com.example.isSystemManager
 import com.example.ui.components.*
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.PmpViewModel
@@ -109,11 +110,11 @@ fun onGoogleSignInClicked(
     val clientId = try {
         context.getString(R.string.default_web_client_id).trim()
     } catch (e: Exception) {
-        onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
+        onAuthError("إعدادات تسجيل الدخول عبر Google غير مكتملة في هذه النسخة (default_web_client_id غير موجود).")
         return
     }
     if (clientId.isBlank()) {
-        onAuthError("Google Sign-In configuration missing: default_web_client_id is empty")
+        onAuthError("إعدادات تسجيل الدخول عبر Google فارغة. يرجى التأكد من تثبيت النسخة الرسمية.")
         return
     }
 
@@ -131,7 +132,11 @@ fun onGoogleSignInClicked(
                 onAuthError("مفتاح ربط Firebase API غير مدمج في هذه النسخة من التطبيق. يرجى بناء التطبيق مع ملف google-services.json أو تعيين FIREBASE_API_KEY.")
                 return@launch
             }
-            val activityContext = context.findActivityOrNull() ?: context
+            val activityContext = context.findActivityOrNull()
+            if (activityContext == null) {
+                onAuthError("تعذر فتح نافذة تسجيل الدخول عبر Google في السياق الحالي. يرجى إعادة فتح التطبيق والمحاولة.")
+                return@launch
+            }
             val result = credentialManager.getCredential(activityContext, request)
             val credential = result.credential
             if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
@@ -140,11 +145,13 @@ fun onGoogleSignInClicked(
                 Firebase.auth.signInWithCredential(authCredential).await()
                 onAuthSuccess()
             } else {
-                onAuthError("نوع بيانات الاعتماد غير مدعوم")
+                onAuthError("نوع بيانات الاعتماد المسترجع غير مدعوم.")
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: androidx.credentials.exceptions.NoCredentialException) {
             Log.w("Auth", "No Google account credentials found on device", e)
-            onAuthError("لا يوجد حساب Google متاح على هذا الهاتف. يرجى تسجيل الدخول باسم المستخدم وكلمة المرور أو إضافة حسابك في إعدادات الهاتف.")
+            onAuthError("لا يوجد حساب Google متاح على هذا الهاتف. يرجى إضافة حسابك المعتمد في إعدادات الهاتف ثم إعادة المحاولة.")
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In cancelled or dismissed: ${e.message}", e)
             onAuthCancelled()
@@ -247,12 +254,35 @@ fun LoginScreen(
     var passwordVisible by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var pendingApprovalBanner by remember { mutableStateOf<String?>(null) }
+    var lastAttemptedGoogleEmail by remember { mutableStateOf<String?>(null) }
     var isCredentialsSubmitting by remember { mutableStateOf(false) }
     var isCheckingApproval by remember { mutableStateOf(false) }
     var isGoogleSigningIn by remember { mutableStateOf(false) }
+    var cloudBridgeMessage by remember { mutableStateOf<String?>(null) }
+    var pendingCloudResumeIdentity by remember { mutableStateOf("") }
+    var pendingCloudResumePassword by remember { mutableStateOf("") }
+    var connectedFbEmail by remember {
+        mutableStateOf(
+            runCatching { Firebase.auth.currentUser?.takeUnless { it.isAnonymous }?.email }.getOrNull()
+        )
+    }
 
     val loginScreenContext = LocalContext.current
     val loginCoroutineScope = rememberCoroutineScope()
+    val loginCredentialManager = remember(loginScreenContext) { CredentialManager.create(loginScreenContext) }
+
+    DisposableEffect(Unit) {
+        val authInstance = runCatching { Firebase.auth }.getOrNull()
+        val listener = com.google.firebase.auth.FirebaseAuth.AuthStateListener { auth ->
+            connectedFbEmail = runCatching {
+                auth.currentUser?.takeUnless { it.isAnonymous }?.email
+            }.getOrNull()
+        }
+        runCatching { authInstance?.addAuthStateListener(listener) }
+        onDispose {
+            runCatching { authInstance?.removeAuthStateListener(listener) }
+        }
+    }
 
     // State for Forgot Password & Account Recovery Modal
     var showForgotPasswordDialog by remember { mutableStateOf(false) }
@@ -303,23 +333,130 @@ fun LoginScreen(
     val haptic = LocalHapticFeedback.current
     val isDark = PmpThemeController.isDarkModeActive
 
+    val clearPendingCloudResume: () -> Unit = {
+        pendingCloudResumeIdentity = ""
+        pendingCloudResumePassword = ""
+        cloudBridgeMessage = null
+    }
+
+    val handleGoogleAuthSuccess: () -> Unit = {
+        isGoogleSigningIn = true
+        errorMessage = null
+        pendingApprovalBanner = null
+        val fbUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+        if (fbUser != null) {
+            connectedFbEmail = fbUser.email
+            lastAttemptedGoogleEmail = fbUser.email?.trim()?.lowercase()
+            val resumeIdentity = pendingCloudResumeIdentity.trim()
+            val resumePassword = pendingCloudResumePassword
+            clearPendingCloudResume()
+            viewModel.bindFirebaseGoogleUser(
+                uid = fbUser.uid,
+                email = fbUser.email,
+                displayName = fbUser.displayName,
+                isEmailVerified = fbUser.isEmailVerified,
+                onApprovedSuccess = { approvedUser ->
+                    val matchesOwnAccount = resumeIdentity.isBlank() ||
+                        approvedUser.username.equals(resumeIdentity, ignoreCase = true) ||
+                        approvedUser.userCode.equals(resumeIdentity, ignoreCase = true) ||
+                        (approvedUser.phoneOrEmail.isNotBlank() && approvedUser.phoneOrEmail.equals(resumeIdentity, ignoreCase = true))
+                    if (!matchesOwnAccount && resumePassword.length >= 4 && approvedUser.isSystemManager()) {
+                        viewModel.loginWithCredentials(
+                            emailOrUsername = resumeIdentity,
+                            passwordOrPin = resumePassword,
+                            onSuccess = {
+                                isGoogleSigningIn = false
+                                onLoginSuccess()
+                            },
+                            onError = { _ ->
+                                isGoogleSigningIn = false
+                                onLoginSuccess()
+                            }
+                        )
+                    } else {
+                        isGoogleSigningIn = false
+                        onLoginSuccess()
+                    }
+                },
+                onRejected = { errMsg ->
+                    signOutFromFirebaseAndCredentials(
+                        context = loginScreenContext,
+                        onSignOutComplete = {
+                            connectedFbEmail = null
+                            isGoogleSigningIn = false
+                            errorMessage = errMsg
+                        },
+                        scope = loginCoroutineScope
+                    )
+                },
+                onPendingApproval = { pendingMsg ->
+                    signOutFromFirebaseAndCredentials(
+                        context = loginScreenContext,
+                        onSignOutComplete = {
+                            connectedFbEmail = null
+                            isGoogleSigningIn = false
+                            errorMessage = null
+                            pendingApprovalBanner = pendingMsg
+                        },
+                        scope = loginCoroutineScope
+                    )
+                }
+            )
+        } else {
+            isGoogleSigningIn = false
+            errorMessage = "تعذر التحقق من حساب Google. يرجى المحاولة مرة أخرى."
+        }
+    }
+
+    val launchGoogleSignIn: () -> Unit = {
+        if (!isGoogleSigningIn && !isCredentialsSubmitting) {
+            focusManager.clearFocus()
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            isGoogleSigningIn = true
+            errorMessage = null
+            pendingApprovalBanner = null
+            onGoogleSignInClicked(
+                context = loginScreenContext,
+                credentialManager = loginCredentialManager,
+                onAuthSuccess = { handleGoogleAuthSuccess() },
+                onAuthError = { errMsg ->
+                    isGoogleSigningIn = false
+                    errorMessage = errMsg
+                },
+                scope = loginCoroutineScope,
+                onAuthCancelled = {
+                    isGoogleSigningIn = false
+                }
+            )
+        }
+    }
+
     val submitCredentialsLogin: () -> Unit = {
         if (!isCredentialsSubmitting && !isGoogleSigningIn) {
             focusManager.clearFocus()
             errorMessage = null
             pendingApprovalBanner = null
+            cloudBridgeMessage = null
             val resolvedIdentity = emailInput.trim().ifBlank { usernameInput.trim() }
             isCredentialsSubmitting = true
             viewModel.loginWithCredentials(
                 emailOrUsername = resolvedIdentity,
                 passwordOrPin = password,
                 onSuccess = {
+                    clearPendingCloudResume()
                     isCredentialsSubmitting = false
                     onLoginSuccess()
                 },
                 onError = { err ->
                     isCredentialsSubmitting = false
                     errorMessage = err
+                },
+                onCloudSessionRequired = { msg ->
+                    isCredentialsSubmitting = false
+                    pendingCloudResumeIdentity = resolvedIdentity
+                    pendingCloudResumePassword = password
+                    errorMessage = null
+                    cloudBridgeMessage = msg
                 }
             )
         }
@@ -560,7 +697,7 @@ fun LoginScreen(
                     BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(46.dp)
+                            .height(48.dp)
                             .clip(RoundedCornerShape(16.dp))
                             .background(
                                 if (isDark) Color.White.copy(alpha = 0.08f)
@@ -631,6 +768,7 @@ fun LoginScreen(
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 selectedAuthTab = idx
                                                 errorMessage = null
+                                                clearPendingCloudResume()
                                             }
                                         },
                                     contentAlignment = Alignment.Center
@@ -664,6 +802,179 @@ fun LoginScreen(
                                 val inputFocusedBg = if (isDark) Color.White.copy(alpha = 0.11f) else Color.White.copy(alpha = 0.92f)
                                 val inputBorderColor = if (isDark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.85f)
 
+                                // PRIMARY HERO ACTION: Official Approved Google Sign-In (Works instantly on ANY new device)
+                                Surface(
+                                    onClick = { launchGoogleSignIn() },
+                                    enabled = !isGoogleSigningIn && !isCredentialsSubmitting,
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = if (isDark) Color(0xFF1F2937).copy(alpha = 0.95f) else Color.White.copy(alpha = 0.96f),
+                                    border = BorderStroke(
+                                        1.4.dp,
+                                        Brush.horizontalGradient(
+                                            listOf(
+                                                Color(0xFF4285F4).copy(alpha = 0.70f),
+                                                Color(0xFF34A853).copy(alpha = 0.55f),
+                                                Color(0xFFFBBC05).copy(alpha = 0.55f),
+                                                Color(0xFFEA4335).copy(alpha = 0.65f)
+                                            )
+                                        )
+                                    ),
+                                    shadowElevation = 6.dp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 52.dp)
+                                        .testTag("google_sign_in_primary_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        if (isGoogleSigningIn) {
+                                            CircularProgressIndicator(
+                                                color = Color(0xFF4285F4),
+                                                strokeWidth = 2.2.dp,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Text(
+                                                text = "جاري التحقق من حساب Google...",
+                                                color = if (isDark) Color.White else Color(0xFF0F172A),
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(28.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(0xFF4285F4).copy(alpha = 0.12f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = "G",
+                                                    color = if (isDark) Color(0xFF93C5FD) else Color(0xFF4285F4),
+                                                    fontSize = 17.sp,
+                                                    fontWeight = FontWeight.Black
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Text(
+                                                    text = "المتابعة بحساب Google المعتمد",
+                                                    color = if (isDark) Color.White else Color(0xFF0F172A),
+                                                    fontSize = 13.5.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = "الأسرع للأجهزة الجديدة — يجلب حسابك وصلاحياتك تلقائياً",
+                                                    color = TextSubtle,
+                                                    fontSize = 10.5.sp,
+                                                    textAlign = TextAlign.Center
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Live Cloud Connection Status Strip
+                                val isCloudConnected = !connectedFbEmail.isNullOrBlank()
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(
+                                            if (isCloudConnected) {
+                                                if (isDark) Color(0xFF064E3B).copy(alpha = 0.45f) else Color(0xFFECFDF5)
+                                            } else {
+                                                if (isDark) Color(0xFF1E1B4B).copy(alpha = 0.45f) else Color(0xFFEEF2FF)
+                                            }
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (isCloudConnected) Color(0xFF10B981).copy(alpha = 0.35f)
+                                            else Color(0xFF6366F1).copy(alpha = 0.28f),
+                                            RoundedCornerShape(12.dp)
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        .testTag("cloud_session_status_strip"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isCloudConnected) Icons.Default.CloudDone else Icons.Default.PhonelinkSetup,
+                                        contentDescription = if (isCloudConnected) "متصل بالسحابة" else "جهاز جديد",
+                                        tint = if (isCloudConnected) Color(0xFF059669) else Color(0xFF4F46E5),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = if (isCloudConnected) {
+                                            "متصل بالسيرفر: ${connectedFbEmail}"
+                                        } else {
+                                            "جهاز جديد: استخدم زر Google أعلاه لتسجيل الدخول فوراً دون الحاجة لحساب المدير"
+                                        },
+                                        color = if (isCloudConnected) {
+                                            if (isDark) Color(0xFF6EE7B7) else Color(0xFF065F46)
+                                        } else {
+                                            if (isDark) Color(0xFFC7D2FE) else Color(0xFF3730A3)
+                                        },
+                                        fontSize = 10.8.sp,
+                                        lineHeight = 14.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (isCloudConnected) {
+                                        TextButton(
+                                            onClick = {
+                                                signOutFromFirebaseAndCredentials(
+                                                    context = loginScreenContext,
+                                                    onSignOutComplete = {
+                                                        connectedFbEmail = null
+                                                        clearPendingCloudResume()
+                                                    },
+                                                    scope = loginCoroutineScope
+                                                )
+                                            },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("cloud_session_switch_btn"),
+                                            contentPadding = PaddingValues(horizontal = 8.dp)
+                                        ) {
+                                            Text(
+                                                text = "تغيير",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Subtle Divider between Primary Google Login & Secondary Credentials Form
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.weight(1f),
+                                        color = if (isDark) Color.White.copy(alpha = 0.14f) else Color(0xFFCBD5E1).copy(alpha = 0.75f)
+                                    )
+                                    Text(
+                                        text = "أو الدخول ببيانات الحساب",
+                                        color = TextSubtle,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    HorizontalDivider(
+                                        modifier = Modifier.weight(1f),
+                                        color = if (isDark) Color.White.copy(alpha = 0.14f) else Color(0xFFCBD5E1).copy(alpha = 0.75f)
+                                    )
+                                }
+
                                 // Unified Email or Username Input Field
                                 Column {
                                     Text(
@@ -680,6 +991,7 @@ fun LoginScreen(
                                             usernameInput = it
                                             errorMessage = null
                                             pendingApprovalBanner = null
+                                            cloudBridgeMessage = null
                                         },
                                         placeholder = {
                                             Text(
@@ -760,6 +1072,7 @@ fun LoginScreen(
                                             password = it
                                             errorMessage = null
                                             pendingApprovalBanner = null
+                                            cloudBridgeMessage = null
                                         },
                                         placeholder = {
                                             Text(
@@ -835,35 +1148,47 @@ fun LoginScreen(
                                             .padding(top = 6.dp),
                                         horizontalArrangement = Arrangement.End
                                     ) {
-                                        Text(
-                                            text = "نسيت كلمة المرور؟",
-                                            color = if (isDark) Color(0xFFC4B5FD) else Color(0xFF5B21B6),
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold,
+                                        Box(
                                             modifier = Modifier
+                                                .minimumInteractiveComponentSize()
                                                 .clip(RoundedCornerShape(8.dp))
                                                 .clickable {
                                                     resetIdentityInput = usernameInput.ifBlank { emailInput }
                                                     resetStep = 1
+                                                    recoveryMode = 0
                                                     resetErrorMessage = null
                                                     enteredResetCode = ""
+                                                    backupRecoveryCodeInput = ""
                                                     newPasswordInput = ""
+                                                    isResetLoading = false
                                                     showForgotPasswordDialog = true
                                                 }
-                                                .padding(horizontal = 6.dp, vertical = 3.dp)
-                                                .testTag("forgot_password_button")
-                                        )
+                                                .padding(horizontal = 8.dp, vertical = 12.dp)
+                                                .testTag("forgot_password_button"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "نسيت كلمة المرور؟",
+                                                color = if (isDark) Color(0xFFC4B5FD) else Color(0xFF5B21B6),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
                                     }
                                 }
 
                                 // Pending Manager Approval Notice & Direct Check Button
                                 AnimatedVisibility(visible = pendingApprovalBanner != null || pendingCodeFromVm != null) {
+                                    val pendingBg = if (isDark) Color(0xFF451A03).copy(alpha = 0.55f) else Color(0xFFFFFBEB).copy(alpha = 0.92f)
+                                    val pendingBorder = if (isDark) Color(0xFFF59E0B).copy(alpha = 0.55f) else Color(0xFFD97706).copy(alpha = 0.7f)
+                                    val pendingTitle = if (isDark) Color(0xFFFDE68A) else Color(0xFF92400E)
+                                    val pendingBody = if (isDark) Color(0xFFFCD34D) else Color(0xFFB45309)
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(16.dp))
-                                            .background(Color(0xFFFFFBEB).copy(alpha = 0.88f))
-                                            .border(1.2.dp, Color(0xFFD97706).copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+                                            .background(pendingBg)
+                                            .border(1.2.dp, pendingBorder, RoundedCornerShape(16.dp))
                                             .padding(14.dp)
                                             .testTag("pending_approval_banner")
                                     ) {
@@ -874,28 +1199,28 @@ fun LoginScreen(
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.HourglassTop,
-                                                    contentDescription = null,
-                                                    tint = Color(0xFFB45309),
+                                                    contentDescription = "بانتظار الاعتماد",
+                                                    tint = pendingBody,
                                                     modifier = Modifier.size(22.dp)
                                                 )
                                                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                                     Text(
                                                         text = "بانتظار موافقة حساب المدير وتحديد الصلاحيات",
-                                                        color = Color(0xFF92400E),
+                                                        color = pendingTitle,
                                                         fontSize = 13.sp,
                                                         fontWeight = FontWeight.Bold
                                                     )
                                                     if (pendingCodeFromVm != null) {
                                                         Text(
                                                             text = "مرجع الطلب: $pendingCodeFromVm",
-                                                            color = Color(0xFFB45309),
+                                                            color = pendingBody,
                                                             fontSize = 11.5.sp,
                                                             fontWeight = FontWeight.Bold
                                                         )
                                                     }
                                                     Text(
                                                         text = pendingApprovalBanner ?: "تم إرسال طلبك بنجاح وبانتظار اعتماد الإدارة.",
-                                                        color = Color(0xFFB45309),
+                                                        color = pendingBody,
                                                         fontSize = 11.5.sp,
                                                         lineHeight = 17.sp
                                                     )
@@ -935,15 +1260,98 @@ fun LoginScreen(
                                                 },
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .height(44.dp)
+                                                    .height(48.dp)
                                                     .testTag("check_approval_login_btn")
                                             )
                                         }
                                     }
                                 }
 
+                                // Guided 1-Tap Cloud Google Bridge (replaces dead-end error on brand-new devices)
+                                AnimatedVisibility(visible = cloudBridgeMessage != null) {
+                                    val bridgeBg = if (isDark) Color(0xFF1E1B4B).copy(alpha = 0.68f) else Color(0xFFEEF2FF)
+                                    val bridgeBorder = if (isDark) Color(0xFF818CF8).copy(alpha = 0.65f) else Color(0xFF4F46E5).copy(alpha = 0.55f)
+                                    val bridgeTitle = if (isDark) Color(0xFFE0E7FF) else Color(0xFF312E81)
+                                    val bridgeBody = if (isDark) Color(0xFFC7D2FE) else Color(0xFF3730A3)
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(bridgeBg)
+                                            .border(1.2.dp, bridgeBorder, RoundedCornerShape(16.dp))
+                                            .padding(14.dp)
+                                            .testTag("cloud_google_bridge_card")
+                                    ) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.Top,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.VerifiedUser,
+                                                    contentDescription = "إتمام التحقق السحابي",
+                                                    tint = if (isDark) Color(0xFFA5B4FC) else Color(0xFF4F46E5),
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                    Text(
+                                                        text = "خطوة واحدة لإكمال الدخول على هذا الجهاز",
+                                                        color = bridgeTitle,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                    Text(
+                                                        text = if (pendingCloudResumeIdentity.isNotBlank()) {
+                                                            "الحساب (${pendingCloudResumeIdentity}) غير محمّل محلياً بعد. اضغط أدناه للمتابعة بحساب Google المعتمد الخاص بك وسيُستكمل الدخول تلقائياً."
+                                                        } else {
+                                                            cloudBridgeMessage.orEmpty()
+                                                        },
+                                                        color = bridgeBody,
+                                                        fontSize = 11.5.sp,
+                                                        lineHeight = 16.5.sp
+                                                    )
+                                                }
+                                            }
+                                            Button(
+                                                onClick = { launchGoogleSignIn() },
+                                                enabled = !isGoogleSigningIn && !isCredentialsSubmitting,
+                                                shape = RoundedCornerShape(14.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = Color(0xFF4285F4),
+                                                    contentColor = Color.White
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("continue_google_resume_button")
+                                            ) {
+                                                if (isGoogleSigningIn) {
+                                                    CircularProgressIndicator(
+                                                        color = Color.White,
+                                                        strokeWidth = 2.dp,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Text("جاري إكمال الدخول...", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                                } else {
+                                                    Icon(
+                                                        imageVector = Icons.Default.VerifiedUser,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Text("المتابعة عبر Google وإكمال الدخول", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
                                 // Error Message Banner
-                                AnimatedVisibility(visible = errorMessage != null) {
+                                AnimatedVisibility(visible = errorMessage != null && cloudBridgeMessage == null) {
+                                    val showRequestAccountShortcut = errorMessage.orEmpty().let {
+                                        it.contains("غير مسجل") || it.contains("المعتمدة فقط") || it.contains("غير مصرح")
+                                    }
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -953,23 +1361,55 @@ fun LoginScreen(
                                             .padding(horizontal = 12.dp, vertical = 10.dp)
                                             .testTag("login_error_banner")
                                     ) {
-                                        Row(
-                                            verticalAlignment = Alignment.Top,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.ErrorOutline,
-                                                contentDescription = null,
-                                                tint = PmpRed,
-                                                modifier = Modifier.size(19.dp)
-                                            )
-                                            Text(
-                                                text = errorMessage.orEmpty(),
-                                                color = PmpRed,
-                                                fontSize = 12.sp,
-                                                lineHeight = 17.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.Top,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.ErrorOutline,
+                                                    contentDescription = "تنبيه خطأ",
+                                                    tint = PmpRed,
+                                                    modifier = Modifier.size(19.dp)
+                                                )
+                                                Text(
+                                                    text = errorMessage.orEmpty(),
+                                                    color = PmpRed,
+                                                    fontSize = 12.sp,
+                                                    lineHeight = 17.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                            if (showRequestAccountShortcut) {
+                                                TextButton(
+                                                    onClick = {
+                                                        val prefill = lastAttemptedGoogleEmail.orEmpty()
+                                                        if (prefill.isNotBlank() && reqEmailOrPhone.isBlank()) {
+                                                            reqEmailOrPhone = prefill
+                                                            if (reqUsername.isBlank()) {
+                                                                reqUsername = prefill.substringBefore("@")
+                                                            }
+                                                        }
+                                                        errorMessage = null
+                                                        selectedAuthTab = 1
+                                                    },
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("request_account_shortcut_btn")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.PersonAddAlt1,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text(
+                                                        text = "تقديم طلب اعتماد لهذا الحساب لدى الإدارة",
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1167,48 +1607,8 @@ fun LoginScreen(
                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         GoogleIdentityLogoButton(
-                                            onAuthSuccess = {
-                                                if (isGoogleSigningIn) return@GoogleIdentityLogoButton
-                                                isGoogleSigningIn = true
-                                                errorMessage = null
-                                                pendingApprovalBanner = null
-                                                val fbUser = runCatching { Firebase.auth.currentUser }.getOrNull()
-                                                if (fbUser != null) {
-                                                    viewModel.bindFirebaseGoogleUser(
-                                                        uid = fbUser.uid,
-                                                        email = fbUser.email,
-                                                        displayName = fbUser.displayName,
-                                                        isEmailVerified = fbUser.isEmailVerified,
-                                                        onApprovedSuccess = {
-                                                            isGoogleSigningIn = false
-                                                            onLoginSuccess()
-                                                        },
-                                                        onRejected = { errMsg ->
-                                                            signOutFromFirebaseAndCredentials(
-                                                                context = loginScreenContext,
-                                                                onSignOutComplete = {
-                                                                    isGoogleSigningIn = false
-                                                                    errorMessage = errMsg
-                                                                },
-                                                                scope = loginCoroutineScope
-                                                            )
-                                                        },
-                                                        onPendingApproval = { errMsg ->
-                                                            signOutFromFirebaseAndCredentials(
-                                                                context = loginScreenContext,
-                                                                onSignOutComplete = {
-                                                                    isGoogleSigningIn = false
-                                                                    errorMessage = errMsg
-                                                                },
-                                                                scope = loginCoroutineScope
-                                                            )
-                                                        }
-                                                    )
-                                                } else {
-                                                    isGoogleSigningIn = false
-                                                    errorMessage = "تعذر التحقق من حساب Google. يرجى المحاولة مرة أخرى."
-                                                }
-                                            },
+                                            isExternalLoading = isGoogleSigningIn,
+                                            onAuthSuccess = { handleGoogleAuthSuccess() },
                                             onAuthError = { errMsg ->
                                                 isGoogleSigningIn = false
                                                 errorMessage = errMsg
@@ -1221,6 +1621,21 @@ fun LoginScreen(
                                             fontWeight = FontWeight.Medium
                                         )
                                     }
+                                }
+
+                                // Helpful one-line hint for approved employees on new devices
+                                if (!isGoogleSigningIn) {
+                                    Text(
+                                        text = "للموظفين المعتمدين على جهاز جديد: اضغط زر Google للدخول بحسابك الفردي المعتمد من الإدارة مباشرة.",
+                                        color = TextSubtle,
+                                        fontSize = 11.sp,
+                                        lineHeight = 16.sp,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 6.dp)
+                                            .testTag("google_policy_hint")
+                                    )
                                 }
 
                                 AnimatedVisibility(visible = isGoogleSigningIn) {
@@ -1283,6 +1698,11 @@ fun LoginScreen(
                                     }
                                 }
 
+                        val reqFocusedBg = if (isDark) Color.White.copy(alpha = 0.11f) else Color.White.copy(alpha = 0.94f)
+                        val reqUnfocusedBg = if (isDark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.72f)
+                        val reqBorderColor = if (isDark) Color.White.copy(alpha = 0.16f) else GlassBorder
+                        val reqAccentTint = if (isDark) Color(0xFFA5B4FC) else PmpBrandNavy
+
                         // Full Name
                         Column {
                             Text(
@@ -1308,30 +1728,32 @@ fun LoginScreen(
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.Default.Badge,
-                                        contentDescription = null,
-                                        tint = PmpBrandNavy
+                                        contentDescription = "الاسم الكامل",
+                                        tint = reqAccentTint
                                     )
                                 },
                                 singleLine = true,
                                 shape = RoundedCornerShape(14.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = Color.White.copy(alpha = 0.95f),
-                                    unfocusedContainerColor = GlassInput,
-                                    focusedBorderColor = PmpBrandNavy,
-                                    unfocusedBorderColor = GlassBorder,
+                                    focusedContainerColor = reqFocusedBg,
+                                    unfocusedContainerColor = reqUnfocusedBg,
+                                    focusedBorderColor = reqAccentTint,
+                                    unfocusedBorderColor = reqBorderColor,
                                     focusedTextColor = TextDark,
                                     unfocusedTextColor = TextDark
                                 ),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("req_fullname_input")
                             )
                         }
 
-                        // Email or Phone
+                        // Email or Phone (Approved Google Email Recommended)
                         Column {
                             Text(
-                                text = "البريد الإلكتروني أو رقم الهاتف",
+                                text = "بريد Google المعتمد (أو رقم الهاتف)",
                                 color = TextDark,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 12.sp,
@@ -1345,7 +1767,7 @@ fun LoginScreen(
                                 },
                                 placeholder = {
                                     Text(
-                                        text = "ahmed@pmp-paints.com أو 0912345678",
+                                        text = "employee@gmail.com",
                                         color = TextSubtle,
                                         fontSize = 12.sp
                                     )
@@ -1353,24 +1775,34 @@ fun LoginScreen(
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.Default.ContactMail,
-                                        contentDescription = null,
-                                        tint = PmpBrandNavy
+                                        contentDescription = "البريد الإلكتروني أو الهاتف",
+                                        tint = reqAccentTint
                                     )
                                 },
                                 singleLine = true,
                                 shape = RoundedCornerShape(14.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = Color.White.copy(alpha = 0.95f),
-                                    unfocusedContainerColor = GlassInput,
-                                    focusedBorderColor = PmpBrandNavy,
-                                    unfocusedBorderColor = GlassBorder,
+                                    focusedContainerColor = reqFocusedBg,
+                                    unfocusedContainerColor = reqUnfocusedBg,
+                                    focusedBorderColor = reqAccentTint,
+                                    unfocusedBorderColor = reqBorderColor,
                                     focusedTextColor = TextDark,
                                     unfocusedTextColor = TextDark
                                 ),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Email,
+                                    imeAction = ImeAction.Next
+                                ),
+                                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("req_email_phone_input")
+                            )
+                            Text(
+                                text = "أدخل بريد Google الشخصي أو الوظيفي لربطه بحسابك فور موافقة المدير.",
+                                color = TextSubtle,
+                                fontSize = 10.5.sp,
+                                modifier = Modifier.padding(top = 4.dp, start = 2.dp)
                             )
                         }
 
@@ -1399,20 +1831,22 @@ fun LoginScreen(
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.Default.AlternateEmail,
-                                        contentDescription = null,
-                                        tint = PmpBrandNavy
+                                        contentDescription = "اسم المستخدم المقترح",
+                                        tint = reqAccentTint
                                     )
                                 },
                                 singleLine = true,
                                 shape = RoundedCornerShape(14.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = Color.White.copy(alpha = 0.95f),
-                                    unfocusedContainerColor = GlassInput,
-                                    focusedBorderColor = PmpBrandNavy,
-                                    unfocusedBorderColor = GlassBorder,
+                                    focusedContainerColor = reqFocusedBg,
+                                    unfocusedContainerColor = reqUnfocusedBg,
+                                    focusedBorderColor = reqAccentTint,
+                                    unfocusedBorderColor = reqBorderColor,
                                     focusedTextColor = TextDark,
                                     unfocusedTextColor = TextDark
                                 ),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                                keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("req_username_input")
@@ -1444,7 +1878,7 @@ fun LoginScreen(
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.Default.Lock,
-                                        contentDescription = null,
+                                        contentDescription = "كلمة المرور",
                                         tint = PmpBrandRed
                                     )
                                 },
@@ -1452,7 +1886,7 @@ fun LoginScreen(
                                     IconButton(onClick = { reqPasswordVisible = !reqPasswordVisible }) {
                                         Icon(
                                             imageVector = if (reqPasswordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                            contentDescription = null,
+                                            contentDescription = if (reqPasswordVisible) "إخفاء كلمة المرور" else "إظهار كلمة المرور",
                                             tint = TextMuted
                                         )
                                     }
@@ -1461,14 +1895,18 @@ fun LoginScreen(
                                 singleLine = true,
                                 shape = RoundedCornerShape(14.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = Color.White.copy(alpha = 0.95f),
-                                    unfocusedContainerColor = GlassInput,
+                                    focusedContainerColor = reqFocusedBg,
+                                    unfocusedContainerColor = reqUnfocusedBg,
                                     focusedBorderColor = PmpBrandRed,
-                                    unfocusedBorderColor = GlassBorder,
+                                    unfocusedBorderColor = reqBorderColor,
                                     focusedTextColor = TextDark,
                                     unfocusedTextColor = TextDark
                                 ),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("req_password_input")
@@ -1692,6 +2130,7 @@ fun LoginScreen(
                         Surface(
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 48.dp)
                                 .clickable {
                                     recoveryMode = 0
                                     resetErrorMessage = null
@@ -1700,18 +2139,20 @@ fun LoginScreen(
                             color = if (recoveryMode == 0) PmpCyan.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f),
                             border = BorderStroke(1.dp, if (recoveryMode == 0) PmpCyan else GlassBorder)
                         ) {
-                            Text(
-                                text = "رمز تحقق مؤقت (OTP)",
-                                color = TextWhite,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)
-                            )
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp)) {
+                                Text(
+                                    text = "رمز تحقق مؤقت (OTP)",
+                                    color = TextWhite,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                         }
                         Surface(
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 48.dp)
                                 .clickable {
                                     recoveryMode = 1
                                     resetErrorMessage = null
@@ -1720,14 +2161,15 @@ fun LoginScreen(
                             color = if (recoveryMode == 1) PmpGold.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.06f),
                             border = BorderStroke(1.dp, if (recoveryMode == 1) PmpGold else GlassBorder)
                         ) {
-                            Text(
-                                text = "كود استرداد احتياطي",
-                                color = TextWhite,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)
-                            )
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp)) {
+                                Text(
+                                    text = "كود استرداد احتياطي",
+                                    color = TextWhite,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                         }
                     }
 
@@ -2017,7 +2459,8 @@ private fun LocalIndicationFallback() = ripple()
 fun GoogleIdentityLogoButton(
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isExternalLoading: Boolean = false
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -2032,10 +2475,11 @@ fun GoogleIdentityLogoButton(
     )
     val isDark = PmpThemeController.isDarkModeActive
     var isLoading by remember { mutableStateOf(false) }
+    val showLoading = isLoading || isExternalLoading
 
     Surface(
         onClick = {
-            if (!isLoading) {
+            if (!showLoading) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 isLoading = true
                 onGoogleSignInClicked(
@@ -2056,7 +2500,7 @@ fun GoogleIdentityLogoButton(
                 )
             }
         },
-        enabled = !isLoading,
+        enabled = !showLoading,
         shape = CircleShape,
         color = if (isDark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.88f),
         border = BorderStroke(
@@ -2082,7 +2526,7 @@ fun GoogleIdentityLogoButton(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
-            if (isLoading) {
+            if (showLoading) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(24.dp),
                     color = Color(0xFF4285F4),

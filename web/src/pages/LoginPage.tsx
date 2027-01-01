@@ -1,26 +1,28 @@
 import React, { useState } from 'react';
 import {
-  Lock,
-  Mail,
-  User,
-  LogIn,
+  ShieldCheck,
+  ShieldAlert,
   Sun,
   Moon,
   AlertCircle,
   CheckCircle,
   ExternalLink,
-  KeyRound,
-  ShieldCheck,
-  ShieldAlert,
   Copy,
   Download,
   Smartphone,
-  Home
+  Home,
+  Loader2,
+  RefreshCw,
+  Clock,
+  Ban,
+  MailCheck,
+  ChevronDown,
+  ChevronUp,
+  Info
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
-import { ErpDataService } from '../services/ErpDataService';
 import { APP_VERSION_CONTRACT, resolveAssetUrl } from '../config/appVersionContract';
 import { useLatestRelease } from '../hooks/useLatestRelease';
 import { AppRoute } from '../utils/routing';
@@ -40,26 +42,25 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const { language, toggleLanguage } = useLanguage();
   const { theme, toggleTheme } = useTheme();
   const {
-    loginWithEmail,
-    loginWithUsernamePin,
     loginWithGoogle,
-    requestPasswordReset,
+    recheckGoogleApproval,
     sessionExpiredNotice,
+    pendingApprovalNotice,
+    authRedirectError,
     clearSessionExpiredNotice,
+    clearPendingApprovalNotice,
+    clearAuthRedirectError,
     isAuthenticating
   } = useAuth();
   const { latestRelease, isLoading: isReleaseLoading } = useLatestRelease();
 
-  const [tab, setTab] = useState<'pin' | 'email' | 'reset'>('pin');
-  const [username, setUsername] = useState('');
-  const [pin, setPin] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
+  const [showPolicyDetails, setShowPolicyDetails] = useState(false);
   const [domainCopied, setDomainCopied] = useState(false);
   const domainCheck = evaluateAuthDomain();
+
+  const displayedError = errorMsg || authRedirectError;
 
   const handleCopyCurrentHost = async () => {
     try {
@@ -81,112 +82,64 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     }
   };
 
-  const handlePinSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-    setSuccessMsg(null);
-
-    if (!domainCheck.canStartFirebaseAuth) {
-      setErrorMsg(language === 'ar' ? domainCheck.reasonAr : domainCheck.reasonEn);
-      return;
-    }
-
-    try {
-      await loginWithUsernamePin(username, pin);
-      setSuccessMsg(
-        language === 'ar'
-          ? 'تم التحقق من بياناتك السحابية! جاري الدخول للمنظومة...'
-          : 'Cloud verification successful! Entering ERP...'
-      );
-      setTimeout(() => {
-        onLoginSuccess();
-      }, 350);
-    } catch (err: any) {
-      setErrorMsg(
-        err.message ||
-          (language === 'ar'
-            ? 'اسم المستخدم أو الرمز السري غير صحيح.'
-            : 'Invalid username or PIN.')
-      );
-    }
-  };
-
-  const handleEmailSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-    setSuccessMsg(null);
-
-    if (!domainCheck.canStartFirebaseAuth) {
-      setErrorMsg(language === 'ar' ? domainCheck.reasonAr : domainCheck.reasonEn);
-      return;
-    }
-
-    try {
-      await loginWithEmail(email, password);
-      setSuccessMsg(language === 'ar' ? 'تم تسجيل الدخول بنجاح!' : 'Login successful!');
-      setTimeout(() => {
-        onLoginSuccess();
-      }, 350);
-    } catch (err: any) {
-      setErrorMsg(
-        err.message ||
-          (language === 'ar'
-            ? 'فشل تسجيل الدخول بالبريد الإلكتروني.'
-            : 'Email login failed.')
-      );
-    }
-  };
-
-  const handleResetSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-    setSuccessMsg(null);
-
-    try {
-      await requestPasswordReset(email);
-      setSuccessMsg(
-        language === 'ar'
-          ? 'تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني المسجل.'
-          : 'Password reset link has been sent to your registered email.'
-      );
-      setTimeout(() => setTab('email'), 2500);
-    } catch (err: any) {
-      setErrorMsg(
-        err.message ||
-          (language === 'ar'
-            ? 'تعذر إرسال رابط استعادة كلمة المرور.'
-            : 'Failed to send password reset link.')
-      );
-    }
-  };
-
   const handleGoogleSubmit = async () => {
     setErrorMsg(null);
     setSuccessMsg(null);
+    clearAuthRedirectError();
     if (!domainCheck.canStartFirebaseAuth) {
       setErrorMsg(language === 'ar' ? domainCheck.reasonAr : domainCheck.reasonEn);
       return;
     }
     try {
-      await loginWithGoogle();
-      setSuccessMsg(
-        language === 'ar' ? 'تم التحقق عبر حساب Google!' : 'Google authentication verified!'
-      );
-      setTimeout(() => {
-        onLoginSuccess();
-      }, 350);
+      const outcome = await loginWithGoogle();
+      if (outcome === 'APPROVED') {
+        setSuccessMsg(
+          language === 'ar'
+            ? 'تم التحقق من حسابك المعتمد! جاري الدخول للمنظومة...'
+            : 'Approved account verified! Entering ERP...'
+        );
+        setTimeout(() => {
+          onLoginSuccess();
+        }, 300);
+      }
     } catch (err: any) {
       setErrorMsg(
         err.message ||
           (language === 'ar'
             ? 'تعذر إتمام تسجيل الدخول عبر Google.'
-            : 'Google sign-in error.')
+            : 'Unable to complete Google sign-in.')
       );
     }
   };
 
-  const handleDownloadAndroidApp = () => {
-    setDownloadNotice(null);
+  const handleRecheckApproval = async () => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    clearAuthRedirectError();
+    if (!domainCheck.canStartFirebaseAuth) {
+      setErrorMsg(language === 'ar' ? domainCheck.reasonAr : domainCheck.reasonEn);
+      return;
+    }
+    try {
+      const outcome = await recheckGoogleApproval();
+      if (outcome === 'APPROVED') {
+        setSuccessMsg(
+          language === 'ar'
+            ? 'تم اعتماد حسابك! جاري تحويلك إلى بوابة الفروع...'
+            : 'Your account is approved! Redirecting to the portal...'
+        );
+        setTimeout(() => {
+          onLoginSuccess();
+        }, 300);
+      }
+    } catch (err: any) {
+      setErrorMsg(
+        err.message ||
+          (language === 'ar'
+            ? 'تعذر إعادة التحقق من حالة الحساب.'
+            : 'Unable to re-check approval status.')
+      );
+    }
   };
 
   const versionMetaLabel = isReleaseLoading
@@ -200,6 +153,34 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     : language === 'ar'
     ? 'تحميل مباشر لتطبيق الأندرويد'
     : 'Direct Android APK Download';
+
+  const statusTone =
+    pendingApprovalNotice?.status === 'BLOCKED'
+      ? {
+          wrap: 'bg-red-500/10 border-red-500/35 text-red-600 dark:text-red-300',
+          icon: <Ban className="w-5 h-5 shrink-0 mt-0.5 text-red-500" />,
+          title:
+            language === 'ar'
+              ? 'حساب موقوف أو غير مفعل'
+              : 'Account Suspended or Inactive'
+        }
+      : pendingApprovalNotice?.status === 'UNVERIFIED'
+      ? {
+          wrap: 'bg-amber-500/12 border-amber-500/40 text-amber-800 dark:text-amber-300',
+          icon: <MailCheck className="w-5 h-5 shrink-0 mt-0.5 text-amber-500" />,
+          title:
+            language === 'ar'
+              ? 'مطلوب توثيق البريد الإلكتروني'
+              : 'Email Verification Required'
+        }
+      : {
+          wrap: 'bg-amber-500/12 border-amber-500/40 text-amber-900 dark:text-amber-200',
+          icon: <Clock className="w-5 h-5 shrink-0 mt-0.5 text-amber-500" />,
+          title:
+            language === 'ar'
+              ? 'طلبك قيد المراجعة والاعتماد'
+              : 'Account Pending Admin Approval'
+        };
 
   return (
     <div className="min-h-screen bg-theme-base text-theme-primary flex flex-col justify-between p-4 sm:p-6 selection:bg-pmp-primary selection:text-white">
@@ -229,7 +210,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           <button
             type="button"
             onClick={() => goTo('/')}
-            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-theme-surface border border-theme text-xs font-bold text-theme-secondary hover:text-theme-primary transition-all min-h-[36px]"
+            className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-theme-surface border border-theme text-xs font-bold text-theme-secondary hover:text-theme-primary transition-all min-h-[40px]"
           >
             <Home className="w-3.5 h-3.5" />
             <span>{language === 'ar' ? 'الموقع الرئيسي' : 'Main Site'}</span>
@@ -238,7 +219,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           <button
             type="button"
             onClick={toggleLanguage}
-            className="px-3 py-1.5 rounded-lg bg-theme-surface border border-theme text-xs font-bold text-theme-secondary hover:text-theme-primary transition-all min-h-[36px]"
+            className="px-3 py-1.5 rounded-lg bg-theme-surface border border-theme text-xs font-bold text-theme-secondary hover:text-theme-primary transition-all min-h-[40px]"
           >
             {language === 'ar' ? 'English' : 'عربي'}
           </button>
@@ -246,7 +227,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           <button
             type="button"
             onClick={toggleTheme}
-            className="p-2 rounded-lg bg-theme-surface border border-theme text-theme-secondary hover:text-theme-primary transition-all min-h-[36px] min-w-[36px] flex items-center justify-center"
+            className="p-2 rounded-lg bg-theme-surface border border-theme text-theme-secondary hover:text-theme-primary transition-all min-h-[40px] min-w-[40px] flex items-center justify-center"
             title={language === 'ar' ? 'تبديل المظهر' : 'Toggle Theme'}
           >
             {theme === 'true-black' ? <Sun className="w-4 h-4 text-pmp-warning" /> : <Moon className="w-4 h-4" />}
@@ -254,27 +235,27 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         </div>
       </header>
 
-      {/* Main Login Card + Official Android App Download CTA */}
+      {/* Main Login Card + App Downloads */}
       <main className="max-w-md w-full mx-auto my-auto py-6 sm:py-8 space-y-4">
         <div className="bg-theme-surface/95 border border-theme rounded-2xl p-6 sm:p-8 shadow-2xl backdrop-blur-xl space-y-5">
-          {/* Emblem & Lock Header */}
+          {/* Emblem & Title */}
           <div className="text-center space-y-2">
-            <div className="w-14 h-14 rounded-2xl bg-red-600/10 border border-red-600/30 text-red-500 mx-auto flex items-center justify-center shadow-inner">
-              <Lock className="w-7 h-7" />
+            <div className="w-16 h-16 rounded-2xl bg-white border border-red-500/30 p-2 mx-auto flex items-center justify-center shadow-lg shadow-red-600/15">
+              <img
+                src={resolveAssetUrl('assets/ic_pmp_emblem.png')}
+                alt="PMP Paints"
+                className="w-full h-full object-contain"
+              />
             </div>
             <h1 className="text-xl font-black text-theme-primary">
-              {tab === 'reset'
-                ? language === 'ar'
-                  ? 'استعادة كلمة المرور'
-                  : 'Password Recovery'
-                : language === 'ar'
+              {language === 'ar'
                 ? 'بوابة دخول منسوبي PMP PAINTS'
-                : 'Enterprise Employee Portal'}
+                : 'Employee Access Portal'}
             </h1>
             <p className="text-xs text-theme-secondary leading-relaxed">
               {language === 'ar'
-                ? 'سجّل الدخول بنفس حسابك المعتمد في تطبيق الأندرويد للوصول المباشر إلى أعمال الفروع والمخازن.'
-                : 'Sign in with your verified Android ERP employee account to access live branch operations.'}
+                ? 'ادخل مباشرة باستخدام حساب Google الفردي المعتمد من الإدارة — بدون الحاجة لأي حساب مالك أو كلمات مرور إضافية.'
+                : 'Sign in directly with your individual admin-approved Google account — no owner account or extra password required.'}
             </p>
           </div>
 
@@ -284,7 +265,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             className={`p-2.5 rounded-xl border flex items-start gap-2.5 text-[11px] leading-relaxed ${
               domainCheck.canStartFirebaseAuth
                 ? 'bg-emerald-500/10 border-emerald-500/30 text-theme-secondary'
-                : 'bg-red-500/10 border-red-500/35 text-red-400'
+                : 'bg-red-500/10 border-red-500/35 text-red-500'
             }`}
           >
             {domainCheck.canStartFirebaseAuth ? (
@@ -293,30 +274,28 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               <ShieldAlert className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
             )}
             <div className="min-w-0 flex-1 space-y-1">
-              <div className="font-bold text-theme-primary flex items-center justify-between gap-2">
-                <span>
-                  {domainCheck.canStartFirebaseAuth
-                    ? language === 'ar'
-                      ? `نطاق موثوق ومُتحقق منه: ${domainCheck.hostname}`
-                      : `Verified trusted domain: ${domainCheck.hostname}`
-                    : language === 'ar'
-                    ? `نطاق غير موثوق — تم إيقاف المصادقة (${domainCheck.hostname || 'غير معروف'})`
-                    : `Untrusted origin — Auth blocked (${domainCheck.hostname || 'unknown'})`}
-                </span>
+              <div className="font-bold text-theme-primary">
+                {domainCheck.canStartFirebaseAuth
+                  ? language === 'ar'
+                    ? `نطاق رسمي موثوق: ${domainCheck.hostname}`
+                    : `Verified trusted domain: ${domainCheck.hostname}`
+                  : language === 'ar'
+                  ? `نطاق غير موثوق — تم إيقاف المصادقة (${domainCheck.hostname || 'غير معروف'})`
+                  : `Untrusted origin — Auth blocked (${domainCheck.hostname || 'unknown'})`}
               </div>
               {!domainCheck.canStartFirebaseAuth && (
-                <p className="text-[11px] text-red-400">
+                <p className="text-[11px] text-red-500">
                   {language === 'ar' ? domainCheck.reasonAr : domainCheck.reasonEn}
                 </p>
               )}
             </div>
           </div>
 
-          {/* Session Expiry Notice (if previous session expired or was revoked) */}
+          {/* Session Expiry Notice */}
           {sessionExpiredNotice && (
             <div
               data-testid="login-session-expired-banner"
-              className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/35 flex items-start justify-between gap-2 text-xs text-amber-400 leading-relaxed"
+              className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/35 flex items-start justify-between gap-2 text-xs text-amber-800 dark:text-amber-300 leading-relaxed"
             >
               <div className="flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -325,65 +304,97 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               <button
                 type="button"
                 onClick={clearSessionExpiredNotice}
-                className="text-[10px] font-bold underline shrink-0"
+                className="text-[11px] font-bold underline shrink-0 min-h-[28px]"
               >
                 {language === 'ar' ? 'إغلاق' : 'Dismiss'}
               </button>
             </div>
           )}
 
-          {/* Primary Tab Selector (Original Order First: Username + PIN/Password, Email + Password) */}
-          {tab !== 'reset' && (
-            <div className="grid grid-cols-2 p-1 rounded-xl bg-theme-base border border-theme gap-1">
-              <button
-                type="button"
-                data-testid="login-tab-username-only"
-                onClick={() => {
-                  setTab('pin');
-                  setErrorMsg(null);
-                  setSuccessMsg(null);
-                }}
-                className={`py-2.5 text-xs font-bold rounded-lg transition-all ${
-                  tab === 'pin'
-                    ? 'bg-pmp-primary text-white shadow-md'
-                    : 'text-theme-secondary hover:text-theme-primary'
-                }`}
-              >
-                {language === 'ar' ? 'اسم المستخدم فقط' : 'Username Only'}
-              </button>
-              <button
-                type="button"
-                data-testid="login-tab-email"
-                onClick={() => {
-                  setTab('email');
-                  setErrorMsg(null);
-                  setSuccessMsg(null);
-                }}
-                className={`py-2.5 text-xs font-bold rounded-lg transition-all ${
-                  tab === 'email'
-                    ? 'bg-pmp-primary text-white shadow-md'
-                    : 'text-theme-secondary hover:text-theme-primary'
-                }`}
-              >
-                {language === 'ar' ? 'البريد الإلكتروني' : 'Email & Password'}
-              </button>
+          {/* Structured Pending / Blocked / Unverified Approval Notice */}
+          {pendingApprovalNotice && (
+            <div
+              data-testid="login-pending-approval-banner"
+              className={`p-3.5 rounded-xl border space-y-3 text-xs leading-relaxed ${statusTone.wrap}`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  {statusTone.icon}
+                  <div className="space-y-1 min-w-0">
+                    <div className="font-extrabold text-sm">{statusTone.title}</div>
+                    {pendingApprovalNotice.email && (
+                      <div className="font-mono text-[11px] opacity-90 truncate" dir="ltr">
+                        {pendingApprovalNotice.email}
+                      </div>
+                    )}
+                    <p className="opacity-95">
+                      {language === 'ar'
+                        ? pendingApprovalNotice.messageAr
+                        : pendingApprovalNotice.messageEn}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={clearPendingApprovalNotice}
+                  className="text-[11px] font-bold underline shrink-0"
+                >
+                  {language === 'ar' ? 'إغلاق' : 'Close'}
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={handleRecheckApproval}
+                  disabled={isAuthenticating || !domainCheck.canStartFirebaseAuth}
+                  data-testid="login-recheck-approval-btn"
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs transition-colors disabled:opacity-50 min-h-[42px]"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isAuthenticating ? 'animate-spin' : ''}`} />
+                  <span>
+                    {language === 'ar' ? 'إعادة التحقق الآن' : 'Check Approval Again'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleGoogleSubmit}
+                  disabled={isAuthenticating || !domainCheck.canStartFirebaseAuth}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-theme-base hover:bg-theme-surface border border-theme text-theme-primary font-bold text-xs transition-colors disabled:opacity-50 min-h-[42px]"
+                >
+                  <span>
+                    {language === 'ar' ? 'حساب Google آخر' : 'Use Another Account'}
+                  </span>
+                </button>
+              </div>
             </div>
           )}
 
-          {/* Alerts */}
-          {errorMsg && (
-            <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 space-y-2.5 text-xs text-red-500 leading-relaxed">
-              <div className="flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{errorMsg}</span>
+          {/* Error Alert */}
+          {displayedError && (
+            <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 space-y-2.5 text-xs text-red-600 dark:text-red-400 leading-relaxed">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{displayedError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setErrorMsg(null);
+                    clearAuthRedirectError();
+                  }}
+                  className="text-[10px] font-bold underline shrink-0"
+                >
+                  {language === 'ar' ? 'إغلاق' : 'Close'}
+                </button>
               </div>
-              {errorMsg.includes('Authorized Domains') && (
+              {displayedError.includes('Authorized Domains') && (
                 <div className="flex flex-wrap items-center gap-2">
                   <a
                     href={domainCheck.firebaseSettingsUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 text-[11px] font-bold text-red-400 transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 text-[11px] font-bold transition-colors"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
                     <span>
@@ -415,249 +426,124 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             </div>
           )}
 
+          {/* Success Alert */}
           {successMsg && (
-            <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center gap-2 text-xs text-emerald-400 leading-relaxed">
+            <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300 font-semibold leading-relaxed">
               <CheckCircle className="w-4 h-4 shrink-0" />
               <span>{successMsg}</span>
             </div>
           )}
 
-          {/* Username Only (No Email Required) + PIN Form */}
-          {tab === 'pin' && (
-            <form onSubmit={handlePinSubmit} className="space-y-4" data-testid="login-username-only-form">
-              <div>
-                <label className="block text-xs font-bold text-theme-primary mb-1.5">
-                  {language === 'ar'
-                    ? 'اسم المستخدم فقط (بدون بريد إلكتروني)'
-                    : 'Username Only (No Email Required)'}
-                </label>
-                <div className="relative">
-                  <User className="w-4 h-4 absolute right-3 top-3 text-theme-secondary" />
-                  <input
-                    type="text"
-                    required
-                    maxLength={120}
-                    autoComplete="username"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    placeholder={language === 'ar' ? 'مثال: admin أو ahmed@pmp-paints.com' : 'e.g. admin or ahmed@pmp-paints.com'}
-                    className="w-full pr-9 pl-3 py-2.5 rounded-xl bg-theme-base border border-theme text-theme-primary text-sm focus:outline-none focus:border-pmp-primary transition-all font-mono"
-                  />
+          {/* Primary One-Tap Google Sign-In CTA */}
+          <div className="space-y-3">
+            <button
+              type="button"
+              onClick={handleGoogleSubmit}
+              disabled={isAuthenticating || !domainCheck.canStartFirebaseAuth}
+              data-testid="login-google-primary-btn"
+              className="w-full py-3.5 px-4 rounded-xl bg-red-600 hover:bg-red-700 active:scale-[0.99] text-white font-extrabold text-sm shadow-lg shadow-red-600/30 transition-all flex items-center justify-center gap-3 disabled:opacity-50 min-h-[54px]"
+            >
+              {isAuthenticating ? (
+                <>
+                  <Loader2 className="w-5 h-5 animate-spin shrink-0" />
+                  <span>
+                    {language === 'ar'
+                      ? 'جاري التحقق من اعتماد حسابك...'
+                      : 'Verifying your approved account...'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="w-7 h-7 rounded-lg bg-white flex items-center justify-center shrink-0 shadow-sm">
+                    <img
+                      src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg"
+                      alt="Google"
+                      className="w-4 h-4"
+                    />
+                  </span>
+                  <span>
+                    {language === 'ar'
+                      ? 'تسجيل الدخول بحساب Google المعتمد'
+                      : 'Sign in with Approved Google Account'}
+                  </span>
+                </>
+              )}
+            </button>
+
+            {/* Concise 3-Step Employee Guide */}
+            <div className="grid grid-cols-3 gap-2 text-center pt-1">
+              {[
+                {
+                  step: '1',
+                  ar: 'اختر بريدك المعتمد',
+                  en: 'Pick email'
+                },
+                {
+                  step: '2',
+                  ar: 'تحقق تلقائي فوري',
+                  en: 'Auto verify'
+                },
+                {
+                  step: '3',
+                  ar: 'دخول مباشر بصلاحياتك',
+                  en: 'Instant access'
+                }
+              ].map((item) => (
+                <div
+                  key={item.step}
+                  className="p-2 rounded-xl bg-theme-base/80 border border-theme space-y-1"
+                >
+                  <div className="w-5 h-5 rounded-full bg-pmp-primary/15 text-pmp-primary font-black text-[10px] mx-auto flex items-center justify-center">
+                    {item.step}
+                  </div>
+                  <div className="text-[10px] font-bold text-theme-secondary leading-tight">
+                    {language === 'ar' ? item.ar : item.en}
+                  </div>
                 </div>
-                <p className="text-[11px] text-theme-muted mt-1">
+              ))}
+            </div>
+          </div>
+
+          {/* Collapsible Security & Account Policy Info */}
+          <div className="rounded-xl bg-theme-base/70 border border-theme overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowPolicyDetails((v) => !v)}
+              className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-[11px] font-bold text-theme-secondary hover:text-theme-primary transition-colors min-h-[42px]"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Info className="w-3.5 h-3.5 text-pmp-cyan shrink-0" />
+                {language === 'ar'
+                  ? 'هل تبحث عن الدخول باسم المستخدم وكلمة المرور؟'
+                  : 'Looking for username & password login?'}
+              </span>
+              {showPolicyDetails ? (
+                <ChevronUp className="w-4 h-4 shrink-0" />
+              ) : (
+                <ChevronDown className="w-4 h-4 shrink-0" />
+              )}
+            </button>
+            {showPolicyDetails && (
+              <div className="px-3.5 pb-3.5 text-[11px] text-theme-secondary leading-relaxed space-y-2 border-t border-theme pt-2.5">
+                <p>
                   {language === 'ar'
-                    ? 'يمكنك إدخال اسم المستخدم أو البريد الإلكتروني أو الكود الوظيفي مع كلمة المرور مباشرة.'
-                    : 'Enter your username, email, or employee code with your password/PIN directly.'}
+                    ? 'لرفع مستوى الأمان ومنع مشاركة الحسابات، تم اعتماد الدخول عبر حساب Google الفردي لكل موظف على الويب وسطح المكتب.'
+                    : 'To strengthen security and prevent shared credentials, web and desktop access uses each employee’s individual verified Google account.'}
+                </p>
+                <p>
+                  {language === 'ar'
+                    ? 'إذا لم يتم تفعيل بريدك بعد، اضغط الزر أعلاه وسيتم إرسال طلب اعتماد تلقائياً إلى مدير النظام لتحديد دورك وفرعك.'
+                    : 'If your email is not yet active, click the button above to submit a request for administrator approval and role assignment.'}
                 </p>
               </div>
+            )}
+          </div>
 
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-xs font-bold text-theme-primary">
-                    {language === 'ar' ? 'الرمز السري / كلمة المرور' : 'PIN / Password'}
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEmail(username.includes('@') ? username : '');
-                      setTab('reset');
-                      setErrorMsg(null);
-                      setSuccessMsg(null);
-                    }}
-                    className="text-[11px] text-pmp-cyan hover:underline font-bold"
-                  >
-                    {language === 'ar' ? 'نسيت كلمة المرور؟' : 'Forgot password?'}
-                  </button>
-                </div>
-                <div className="relative">
-                  <KeyRound className="w-4 h-4 absolute right-3 top-3 text-theme-secondary" />
-                  <input
-                    type="password"
-                    required
-                    maxLength={64}
-                    autoComplete="current-password"
-                    value={pin}
-                    onChange={(e) => setPin(e.target.value)}
-                    placeholder="••••••"
-                    className="w-full pr-9 pl-3 py-2.5 rounded-xl bg-theme-base border border-theme text-theme-primary text-sm focus:outline-none focus:border-pmp-primary transition-all font-mono tracking-widest"
-                  />
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={isAuthenticating || !domainCheck.canStartFirebaseAuth}
-                data-testid="login-username-submit-btn"
-                className="w-full py-3 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-sm shadow-lg shadow-red-600/30 transition-all flex items-center justify-center gap-2 disabled:opacity-50 min-h-[48px]"
-              >
-                <LogIn className="w-4 h-4" />
-                <span>
-                  {isAuthenticating
-                    ? language === 'ar'
-                      ? 'جاري التحقق السحابي...'
-                      : 'Authenticating...'
-                    : language === 'ar'
-                    ? 'دخول باسم المستخدم'
-                    : 'Sign In with Username'}
-                </span>
-              </button>
-            </form>
-          )}
-
-          {/* Email Form */}
-          {tab === 'email' && (
-            <form onSubmit={handleEmailSubmit} className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-theme-primary mb-1.5">
-                  {language === 'ar' ? 'البريد الإلكتروني المعتمد' : 'Corporate Email'}
-                </label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 absolute right-3 top-3 text-theme-secondary" />
-                  <input
-                    type="text"
-                    required
-                    maxLength={128}
-                    autoComplete="username"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="oaw7ab@gmail.com"
-                    className="w-full pr-9 pl-3 py-2.5 rounded-xl bg-theme-base border border-theme text-theme-primary text-sm focus:outline-none focus:border-pmp-primary transition-all"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-xs font-bold text-theme-primary">
-                    {language === 'ar' ? 'كلمة المرور' : 'Password'}
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTab('reset');
-                      setErrorMsg(null);
-                      setSuccessMsg(null);
-                    }}
-                    className="text-[11px] text-pmp-cyan hover:underline font-bold"
-                  >
-                    {language === 'ar' ? 'نسيت كلمة المرور؟' : 'Forgot password?'}
-                  </button>
-                </div>
-                <div className="relative">
-                  <Lock className="w-4 h-4 absolute right-3 top-3 text-theme-secondary" />
-                  <input
-                    type="password"
-                    required
-                    maxLength={128}
-                    autoComplete="current-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full pr-9 pl-3 py-2.5 rounded-xl bg-theme-base border border-theme text-theme-primary text-sm focus:outline-none focus:border-pmp-primary transition-all"
-                  />
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={isAuthenticating || !domainCheck.canStartFirebaseAuth}
-                data-testid="login-email-submit-btn"
-                className="w-full py-3 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-sm shadow-lg shadow-red-600/30 transition-all flex items-center justify-center gap-2 disabled:opacity-50 min-h-[48px]"
-              >
-                <LogIn className="w-4 h-4" />
-                <span>
-                  {isAuthenticating
-                    ? language === 'ar'
-                      ? 'جاري التحقق...'
-                      : 'Authenticating...'
-                    : language === 'ar'
-                    ? 'دخول بالبريد الإلكتروني'
-                    : 'Sign In with Email'}
-                </span>
-              </button>
-            </form>
-          )}
-
-          {/* Reset Password Form */}
-          {tab === 'reset' && (
-            <form onSubmit={handleResetSubmit} className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-theme-primary mb-1.5">
-                  {language === 'ar' ? 'البريد الإلكتروني المسجل' : 'Registered Email'}
-                </label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 absolute right-3 top-3 text-theme-secondary" />
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="name@pmppaints.com"
-                    className="w-full pr-9 pl-3 py-2.5 rounded-xl bg-theme-base border border-theme text-theme-primary text-sm focus:outline-none focus:border-pmp-primary transition-all"
-                  />
-                </div>
-              </div>
-
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTab('email');
-                    setErrorMsg(null);
-                  }}
-                  className="flex-1 py-2.5 rounded-xl bg-theme-base border border-theme text-xs font-bold text-theme-secondary hover:text-theme-primary min-h-[44px]"
-                >
-                  {language === 'ar' ? 'رجوع' : 'Back'}
-                </button>
-                <button
-                  type="submit"
-                  disabled={isAuthenticating}
-                  className="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-md disabled:opacity-50 min-h-[44px]"
-                >
-                  {language === 'ar' ? 'إرسال الرابط' : 'Send Link'}
-                </button>
-              </div>
-            </form>
-          )}
-
-          {/* Optional Secondary Google Sign-In (Strictly Optional — Below Primary Login Methods) */}
-          {tab !== 'reset' && (
-            <div className="space-y-3 pt-1">
-              <div className="relative flex items-center justify-center">
-                <div className="w-full border-t border-theme" />
-                <span className="px-3 bg-theme-surface text-[11px] text-theme-muted font-semibold whitespace-nowrap">
-                  {language === 'ar' ? 'أو خيار بديل اختياري' : 'Or optional alternative'}
-                </span>
-                <div className="w-full border-t border-theme" />
-              </div>
-
-              <button
-                type="button"
-                onClick={handleGoogleSubmit}
-                disabled={isAuthenticating || !domainCheck.canStartFirebaseAuth}
-                data-testid="login-google-optional-btn"
-                className="w-full py-2.5 rounded-xl bg-theme-base hover:bg-theme-surface text-theme-primary border border-theme font-bold text-xs transition-all flex items-center justify-center gap-2 disabled:opacity-50 min-h-[44px]"
-              >
-                <img
-                  src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg"
-                  alt="Google"
-                  className="w-4 h-4"
-                />
-                <span>
-                  {language === 'ar'
-                    ? 'الدخول الاختياري عبر Google'
-                    : 'Optional: Sign in with Google'}
-                </span>
-              </button>
-            </div>
-          )}
-
-          {/* Mandatory Official Android & Windows App Download Buttons on Login Screen */}
+          {/* Official Android & Windows App Download Buttons */}
           <div className="pt-4 border-t border-theme space-y-3" data-testid="login-android-download-box">
             <a
               href={latestRelease?.downloadUrl || APP_VERSION_CONTRACT.GITHUB_LATEST_APK_URL}
               download={latestRelease?.assetFileName || APP_VERSION_CONTRACT.RELEASE_ASSET_NAME}
-              onClick={handleDownloadAndroidApp}
               data-testid="login-download-android-btn"
               className="w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-xl bg-emerald-600/12 hover:bg-emerald-600/20 border border-emerald-600/40 text-theme-primary transition-all shadow-sm min-h-[54px] group"
             >
@@ -702,18 +588,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               </div>
             </a>
 
-            {downloadNotice && (
-              <div className="p-2.5 rounded-xl bg-amber-500/12 border border-amber-600/35 text-[11px] text-amber-900 dark:text-amber-300 font-semibold flex items-start gap-2 leading-relaxed">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{downloadNotice}</span>
-              </div>
-            )}
-
             <div className="flex flex-wrap items-center justify-center gap-3 text-xs pt-1">
               <button
                 type="button"
                 onClick={() => goTo('/download')}
-                className="text-pmp-cyan hover:underline font-bold inline-flex items-center gap-1"
+                className="text-pmp-cyan hover:underline font-bold inline-flex items-center gap-1 min-h-[36px]"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>
@@ -726,7 +605,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               <button
                 type="button"
                 onClick={() => goTo('/')}
-                className="text-pmp-primary hover:underline font-bold inline-flex items-center gap-1"
+                className="text-pmp-primary hover:underline font-bold inline-flex items-center gap-1 min-h-[36px]"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 <span>

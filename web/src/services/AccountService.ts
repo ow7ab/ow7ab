@@ -417,7 +417,7 @@ export const AccountService = {
           if (this.isUserDeleted(acc, deletedSet)) continue;
           allAccounts.push(acc);
           if (
-            (cleanEmail && acc.phoneOrEmail.trim().toLowerCase() === cleanEmail) ||
+            (cleanEmail && (acc.phoneOrEmail.trim().toLowerCase() === cleanEmail || (acc.authEmail || '').trim().toLowerCase() === cleanEmail)) ||
             (memberUserCode && acc.userCode.trim().toLowerCase() === memberUserCode.toLowerCase()) ||
             (acc.remoteServerId && acc.remoteServerId === fbUser.uid)
           ) {
@@ -507,6 +507,137 @@ export const AccountService = {
     }
 
     return null;
+  },
+
+  /**
+   * Resolves a verified Google Firebase user's exact onboarding/access status without
+   * creating duplicate pending requests or reviving suspended/disabled accounts.
+   */
+  async resolveGoogleSignInStatus(fbUser: {
+    uid: string;
+    email?: string | null;
+    displayName?: string | null;
+    emailVerified?: boolean;
+    isAnonymous?: boolean;
+  }): Promise<{
+    status: 'APPROVED' | 'PENDING' | 'BLOCKED' | 'UNVERIFIED' | 'UNREGISTERED';
+    account: UserAccount | null;
+    reasonAr: string;
+    reasonEn: string;
+  }> {
+    if (!fbUser?.uid || fbUser.isAnonymous || !auth.currentUser || auth.currentUser.isAnonymous) {
+      return {
+        status: 'UNREGISTERED',
+        account: null,
+        reasonAr: 'جلسة المصادقة غير مكتملة. يرجى المحاولة مرة أخرى.',
+        reasonEn: 'Authentication session is incomplete. Please try again.'
+      };
+    }
+    const isEmailVerified = fbUser.emailVerified ?? auth.currentUser.emailVerified;
+    const cleanEmail = (fbUser.email || '').trim().toLowerCase();
+    if (!cleanEmail || !isEmailVerified) {
+      return {
+        status: 'UNVERIFIED',
+        account: null,
+        reasonAr: 'يجب أن يكون البريد الإلكتروني لحساب Google موثقاً ومعتمداً من إدارة النظام.',
+        reasonEn: 'Your Google email address must be verified and approved by company administration.'
+      };
+    }
+
+    const cluster = ErpDataService.activeCluster || PRIMARY_CLUSTER;
+    const cleanUid = safeId(fbUser.uid, fbUser.uid);
+
+    // First attempt approved lookup (which runs ensureOwnClusterMemberRegistration once internally)
+    const approvedAccount = await this.findSignedInUserAccount(fbUser);
+    if (approvedAccount && isAccountApprovedForAccess(approvedAccount)) {
+      return {
+        status: 'APPROVED',
+        account: approvedAccount,
+        reasonAr: '',
+        reasonEn: ''
+      };
+    }
+
+    // Check if member document exists with active === false (explicitly suspended/disabled)
+    const memberSnap = await getDocFromServer(
+      doc(firestore, `erp_clusters/${cluster}/cluster_members`, cleanUid)
+    )
+      .catch(() => getDoc(doc(firestore, `erp_clusters/${cluster}/cluster_members`, cleanUid)))
+      .catch(() => null);
+    if (memberSnap && memberSnap.exists() && memberSnap.data()?.active === false) {
+      return {
+        status: 'BLOCKED',
+        account: null,
+        reasonAr: 'تم إيقاف عضوية هذا الحساب من قبل إدارة النظام. يرجى مراجعة مدير النظام لتفعيله.',
+        reasonEn: 'This account membership has been suspended by an administrator.'
+      };
+    }
+
+    // Check email_directory/{emailKey} for inactive / pending status
+    const emailKey = buildEmailDirectoryKey(cleanEmail);
+    const dirSnap = await getDocFromServer(
+      doc(firestore, `erp_clusters/${cluster}/email_directory`, emailKey)
+    )
+      .catch(() => getDoc(doc(firestore, `erp_clusters/${cluster}/email_directory`, emailKey)))
+      .catch(() => null);
+    if (dirSnap && dirSnap.exists()) {
+      const dirData = dirSnap.data() || {};
+      if (dirData.active === false) {
+        return {
+          status: 'BLOCKED',
+          account: null,
+          reasonAr: 'هذا البريد الإلكتروني موقوف أو غير مفعل حالياً في دليل الشركة. يرجى التواصل مع مدير النظام.',
+          reasonEn: 'This email address is currently disabled in the company directory.'
+        };
+      }
+      const dirCode = String(dirData.userCode || '').trim();
+      if (dirCode) {
+        const userSnap = await getDocFromServer(
+          doc(firestore, `erp_clusters/${cluster}/user_accounts`, safeId(dirCode, dirCode))
+        ).catch(() => null);
+        if (userSnap && userSnap.exists()) {
+          const raw = userSnap.data() || {};
+          const rawStatus = String(raw.syncStatus || '').trim().toUpperCase();
+          if (rawStatus === 'PENDING_MANAGER_APPROVAL') {
+            return {
+              status: 'PENDING',
+              account: null,
+              reasonAr: 'حسابك مسجل بالفعل وبانتظار موافقة مدير النظام وتحديد الصلاحيات.',
+              reasonEn: 'Your account is already registered and awaiting administrator approval.'
+            };
+          }
+          if (raw.active === false || raw.deleted === true || isBlockedAccountStatus(rawStatus)) {
+            return {
+              status: 'BLOCKED',
+              account: null,
+              reasonAr: 'تم تجميد أو إيقاف هذا الحساب من قبل الإدارة. يرجى مراجعة مدير النظام.',
+              reasonEn: 'This account has been suspended or disabled by administration.'
+            };
+          }
+        }
+      }
+    }
+
+    // Check if there is already a pending request under this email (avoid duplicate writes)
+    const pendingDocId = safeId(cleanEmail, cleanEmail);
+    const pendingSnap = await getDocFromServer(
+      doc(firestore, `erp_clusters/${cluster}/pending_requests`, pendingDocId)
+    ).catch(() => null);
+    if (pendingSnap && pendingSnap.exists()) {
+      return {
+        status: 'PENDING',
+        account: null,
+        reasonAr: 'تم استلام طلب ربط حسابك مسبقاً وهو الآن قيد مراجعة مدير النظام لتفعيل الصلاحيات.',
+        reasonEn: 'Your access request has already been received and is pending administrator review.'
+      };
+    }
+
+    return {
+      status: 'UNREGISTERED',
+      account: null,
+      reasonAr: 'هذا البريد الإلكتروني غير مفعل بعد في منظومة PMP PAINTS.',
+      reasonEn: 'This Google email is not yet activated in PMP PAINTS ERP.'
+    };
   },
 
   /**

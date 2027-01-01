@@ -73,20 +73,20 @@ test('AuthContext enforces assertTrustedAuthDomain before all Firebase Auth call
   assert.ok(guardCalls.length >= 4, `Expected >=4 assertTrustedAuthDomain() calls in AuthContext, found ${guardCalls.length}`);
 });
 
-test('LoginPage always renders Username Only (without email) login tab and pre-flight domain trust check', () => {
+test('LoginPage enforces pre-flight domain trust check and exposes primary approved Google Sign-In flow', () => {
   assert.match(loginPageSrc, /evaluateAuthDomain\(\)/);
   assert.match(loginPageSrc, /data-testid="login-domain-trust-strip"/);
-  assert.match(loginPageSrc, /data-testid="login-tab-username-only"/);
-  assert.match(loginPageSrc, /data-testid="login-username-only-form"/);
-  assert.match(loginPageSrc, /اسم المستخدم فقط/);
-  assert.match(loginPageSrc, /useState<'pin' \| 'email' \| 'reset'>\('pin'\)/);
-  // Ensure username tab is NOT hidden when Firebase currentUser is null
-  assert.doesNotMatch(loginPageSrc, /tab === 'pin'\s*&&\s*currentUser/);
-  assert.doesNotMatch(loginPageSrc, /currentUser\s*&&\s*tab === 'pin'/);
+  assert.match(loginPageSrc, /data-testid="login-google-primary-btn"/);
+  assert.match(loginPageSrc, /data-testid="login-pending-approval-banner"/);
+  assert.match(loginPageSrc, /disabled=\{isAuthenticating \|\| !domainCheck\.canStartFirebaseAuth\}/);
+  // Ensure obsolete rejecting username-only password tab is removed
+  assert.doesNotMatch(loginPageSrc, /data-testid="login-tab-username-only"/);
+  assert.doesNotMatch(loginPageSrc, /data-testid="login-username-only-form"/);
 });
 
-test('LoginModal also enforces evaluateAuthDomain and exposes Username Only option', () => {
+test('LoginModal also enforces evaluateAuthDomain and disables Google Sign-In on untrusted origins', () => {
   assert.match(loginModalSrc, /evaluateAuthDomain\(\)/);
-  assert.match(loginModalSrc, /اسم المستخدم فقط/);
-  assert.doesNotMatch(loginModalSrc, /tab === 'pin'\s*&&\s*currentUser/);
+  assert.match(loginModalSrc, /data-testid="modal-google-primary-btn"/);
+  assert.match(loginModalSrc, /data-testid="modal-pending-approval-banner"/);
+  assert.match(loginModalSrc, /disabled=\{isAuthenticating \|\| !domainCheck\.canStartFirebaseAuth\}/);
 });

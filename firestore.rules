@@ -631,6 +631,7 @@ service cloud.firestore {
         optNonEmptyStr(d, 'username', 120) &&
         optStr(d, 'fullName', 160) &&
         optStr(d, 'phoneOrEmail', 160) &&
+        optStr(d, 'authEmail', 160) &&
         optStr(d, 'pinOrPassword', 256) &&
         optStr(d, 'role', 120) &&
         optStr(d, 'branch', 120) &&
@@ -1299,6 +1300,8 @@ service cloud.firestore {
           (('remoteServerId' in resource.data) && resource.data.remoteServerId == request.auth.uid) ||
           (hasVerifiedEmail() && ('phoneOrEmail' in resource.data) && (resource.data.phoneOrEmail is string) &&
             resource.data.phoneOrEmail.lower() == request.auth.token.email.lower()) ||
+          (hasVerifiedEmail() && ('authEmail' in resource.data) && (resource.data.authEmail is string) &&
+            resource.data.authEmail.lower() == request.auth.token.email.lower()) ||
           (isActiveMember(m) &&
             ('userCode' in m) && (m.userCode is string) && m.userCode != '' &&
             ('userCode' in resource.data) && resource.data.userCode == m.userCode)
